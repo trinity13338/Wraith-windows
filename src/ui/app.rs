@@ -1,7 +1,7 @@
-//! Main window, laid out like Wraith for Android 0.13: a backdrop (photo or live gradient), the Home,
+//! Main window, laid out like Wraith for Android 0.13: a selectable backdrop, the Home,
 //! Servers and Statistics tabs on a floating bar, Settings as its own stack of pages, and dialogs.
 
-use super::backdrop;
+use super::{backdrop, space, video};
 use super::icons::{self, Ic};
 use super::theme::{self, alpha, Palette};
 use super::widgets::{self as w, font, font_m, Trailing};
@@ -67,6 +67,9 @@ pub struct App {
     log_cache: (u64, String),
     history: (Obj, Option<Instant>),
     slider: Option<(f32, f32)>,
+    sky: space::Sky,
+    movie: Option<video::Player>,
+    video_failed: bool,
     start_hidden: bool, frames: u64,
     _tray: Option<tray_icon::TrayIcon>,
     tray_checked: Option<Instant>, tray_light: Option<bool>,
@@ -87,28 +90,75 @@ fn run_background(shared: Arc<Mutex<Shared>>, label: &str, job: impl FnOnce() ->
     });
 }
 
+impl Shared {
+    fn accept_ping(&mut self, batch: &Arc<AtomicBool>, profiles: &mut [Profile], id: &str, ms: i64, error: String) {
+        // A cancelled check can finish after the next one has started for the same row.
+        if !self.ping_cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, batch)) || !self.pinging.remove(id) { return; }
+        if let Some(p) = profiles.iter_mut().find(|p| p.id == id) {
+            p.latency = ms;
+            p.ping_error = if ms > 0 { String::new() } else { error };
+            store::invalidate_views();
+        }
+    }
+}
+
 /// Latency checks for these servers (None: stop the running check).
 fn start_ping(targets: Option<Vec<Profile>>) {
     let shared = shared();
-    if let Some(c) = shared.lock().unwrap().ping_cancel.take() { c.store(true, Ordering::Relaxed); }
-    shared.lock().unwrap().pinging.clear();
-    let Some(targets) = targets.filter(|t| !t.is_empty()) else { super::repaint(); return };
-    let state = store::get().clone();
     let cancel = Arc::new(AtomicBool::new(false));
-    { let mut s = shared.lock().unwrap(); s.ping_cancel = Some(cancel.clone()); for p in &targets { s.pinging.insert(p.id.clone()); } }
-    // A new check of several servers starts from the provider's order: old results are dropped.
-    if targets.len() > 1 { store::update(|s| for p in s.profiles.iter_mut().filter(|p| targets.iter().any(|t| t.id == p.id)) { p.latency = 0; p.ping_error.clear(); }); }
+    let targets = targets.unwrap_or_default();
+    let state = {
+        let mut state = store::get();
+        let mut s = shared.lock().unwrap();
+        if let Some(c) = s.ping_cancel.take() { c.store(true, Ordering::Relaxed); }
+        s.pinging = targets.iter().map(|p| p.id.clone()).collect();
+        if targets.is_empty() { drop(s); drop(state); super::repaint(); return; }
+        s.ping_cancel = Some(cancel.clone());
+        if targets.len() > 1 {
+            for p in state.profiles.iter_mut().filter(|p| s.pinging.contains(&p.id)) {
+                p.latency = 0;
+                p.ping_error.clear();
+            }
+            store::invalidate_views();
+        }
+        state.clone()
+    };
+    super::repaint();
     let sh = shared.clone();
-    let report: crate::pinger::Report = Arc::new(move |id: &str, ms: i64, err: String| {
-        { let mut s = store::get(); if let Some(p) = s.profiles.iter_mut().find(|p| p.id == id) { p.latency = ms; p.ping_error = if ms > 0 { String::new() } else { err }; } }
-        sh.lock().unwrap().pinging.remove(id); super::repaint();
+    let batch = cancel.clone();
+    let report: crate::pinger::Report = Arc::new(move |id, ms, err| {
+        {
+            let mut state = store::get();
+            sh.lock().unwrap().accept_ping(&batch, &mut state.profiles, id, ms, err);
+        }
+        super::repaint();
     });
     std::thread::spawn(move || {
         crate::pinger::run(state, targets, report, cancel.clone());
         let mut s = shared.lock().unwrap();
-        if s.ping_cancel.as_ref().map(|c| Arc::ptr_eq(c, &cancel)).unwrap_or(false) { s.pinging.clear(); s.ping_cancel = None; }
+        if s.ping_cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) { s.pinging.clear(); s.ping_cancel = None; }
         drop(s); store::save(); super::repaint();
     });
+}
+
+#[test]
+fn latency_is_visible_while_another_row_is_pending() {
+    let batch = Arc::new(AtomicBool::new(false));
+    let mut profiles = [Profile::default(), Profile::default()];
+    let mut shared = Shared { ping_cancel: Some(batch.clone()), ..Default::default() };
+    shared.pinging.extend(profiles.iter().map(|p| p.id.clone()));
+    let first = profiles[0].id.clone();
+    let rev = store::revision();
+    shared.accept_ping(&batch, &mut profiles, &first, 42, String::new());
+    assert_ne!(store::revision(), rev);
+    assert_eq!(profiles[0].latency, 42);
+    assert!(!shared.pinging.contains(&first));
+    let second = profiles[1].id.clone();
+    shared.accept_ping(&Arc::new(AtomicBool::new(true)), &mut profiles, &second, 77, String::new());
+    assert!(shared.pinging.contains(&second));
+    shared.accept_ping(&batch, &mut profiles, &second, -1, "timeout".into());
+    assert_eq!(profiles[1].ping_error, "timeout");
+    assert!(shared.pinging.is_empty());
 }
 
 /// Startup jobs, once per run.
@@ -169,7 +219,7 @@ impl App {
         super::set_context(ctx.clone());
         backdrop::load();
         let mut app = App { pal, tab: Tab::Home, in_settings: false, pages: vec![], search: String::new(), modal: None, shared: shared(),
-            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, start_hidden, frames: 0, _tray: None, tray_checked: None, tray_light: None };
+            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, sky: space::Sky::default(), movie: None, video_failed: false, start_hidden, frames: 0, _tray: None, tray_checked: None, tray_light: None };
         match std::env::args().find_map(|a| a.strip_prefix("--page=").map(String::from)).as_deref() {
             Some("servers") => app.tab = Tab::Servers, Some("stats") => app.tab = Tab::Stats,
             Some("settings") => app.in_settings = true,
@@ -924,7 +974,7 @@ impl App {
             });
             w::section_title(ui, &p, crate::tr!("Оформление", "Appearance"));
             w::group(ui, &p, |ui| {
-                let sub = if backdrop::has_photo() { crate::tr!("Своё фото", "Own photo") } else { crate::tr!("Живой градиент", "Live gradient") };
+                let sub = backdrop::title(backdrop::mode(&s));
                 if w::setting_row(ui, &p, crate::tr!("Фон, цвета и приветствие", "Background, colours and greeting"), sub, Some(Ic::Palette), false, Trailing::Chevron, true).clicked() { app.pages.push(Page::Appearance); }
             });
             w::section_title(ui, &p, crate::tr!("Приложение", "App"));
@@ -1166,26 +1216,66 @@ impl App {
         });
     }
 
+    fn pick_background(&mut self, video: bool) {
+        // Release the previous clip before replacing the file on Windows.
+        if video { self.movie = None; }
+        self.background(crate::tr!("Ставим фон…", "Setting the background…"), move || {
+            let (title, filters): (&str, &[&str]) = if video {
+                (crate::tr!("Видео для фона", "Background video"), &["*.mp4", "*.m4v", "*.mov", "*.webm", "*.mkv", "*.avi", "*.MP4", "*.MOV"])
+            } else {
+                (crate::tr!("Фото для фона", "Background photo"), &["*.jpg", "*.jpeg", "*.png", "*.webp", "*.JPG", "*.PNG"])
+            };
+            let Some(path) = util::file_dialog(false, title, "", filters)? else { return Ok(String::new()) };
+            if video { video::import(&path)?; } else { backdrop::set_photo(&path)?; }
+            store::update(|s| s.set("backgroundMode", if video { "video" } else { "photo" }.into()));
+            Ok(crate::tr!("Фон обновлён", "Background updated").into())
+        });
+    }
+
     fn appearance_page(&mut self, ui: &mut Ui) {
         let p = self.pal;
         let s = store::get().settings.clone();
-        let photo = backdrop::has_photo();
+        let mode = backdrop::mode(&s);
         self.column(ui, "appearance", 680.0, |app, ui| {
             app.page_header(ui, crate::tr!("Оформление", "Appearance"), "", |_, _| {});
             w::section_title(ui, &p, crate::tr!("Фон", "Background"));
             w::group(ui, &p, |ui| {
-                if w::setting_row(ui, &p, if photo { crate::tr!("Сменить фото", "Change the photo") } else { crate::tr!("Поставить своё фото", "Use your own photo") }, "", Some(Ic::Image), false, Trailing::Chevron, true).clicked() {
-                    app.background(crate::tr!("Ставим фон…", "Setting the background…"), || {
-                        let Some(path) = util::file_dialog(false, crate::tr!("Фото для фона", "Background photo"), "", &["*.jpg", "*.jpeg", "*.png"])? else { return Ok(String::new()) };
-                        backdrop::set_photo(&path)?;
-                        Ok(crate::tr!("Фон обновлён", "Background updated").into())
-                    });
+                for (value, icon, hint) in [
+                    ("gradient", Ic::Palette, ""),
+                    ("space", Ic::Sparkle, crate::tr!("Звёзды ускоряются при подключении", "Stars accelerate when connected")),
+                    ("photo", Ic::Image, ""),
+                    ("video", Ic::Layers, crate::tr!("По кругу, без звука · FFmpeg", "Loops without sound · FFmpeg")),
+                ] {
+                    if value != "gradient" { w::divider(ui, &p); }
+                    let mark = if value == mode { Trailing::Icon(Ic::Check) } else { Trailing::None };
+                    if w::setting_row(ui, &p, backdrop::title(value), hint, Some(icon), false, mark, true).clicked() {
+                        app.slider = None;
+                        match value {
+                            "photo" if !backdrop::has_photo() => app.pick_background(false),
+                            "video" if app.video_failed || !video::file().is_file() => app.pick_background(true),
+                            _ => app.set("backgroundMode", value.into()),
+                        }
+                    }
                 }
-                if photo {
+                if mode == "photo" || mode == "video" {
+                    let is_video = mode == "video";
+                    let change = if is_video { crate::tr!("Сменить видео", "Change video") } else { crate::tr!("Сменить фото", "Change photo") };
+                    let remove = if is_video { crate::tr!("Убрать видео", "Remove video") } else { crate::tr!("Убрать фото", "Remove photo") };
                     w::divider(ui, &p);
-                    if w::setting_row(ui, &p, crate::tr!("Убрать фото", "Remove the photo"), "", Some(Ic::Delete), true, Trailing::None, true).clicked() {
-                        backdrop::remove_photo();
-                        if store::get().s("accent") == "photo" { app.set("accent", "sakura".into()); }
+                    if w::setting_row(ui, &p, change, "", Some(Ic::Folder), false, Trailing::Chevron, true).clicked() {
+                        app.pick_background(is_video);
+                    }
+                    w::divider(ui, &p);
+                    if w::setting_row(ui, &p, remove, "", Some(Ic::Delete), true, Trailing::None, true).clicked() {
+                        if is_video {
+                            app.movie = None;
+                            if let Err(e) = std::fs::remove_file(video::file()) { app.toast(e.to_string()); }
+                        } else {
+                            backdrop::remove_photo();
+                            if store::get().s("accent") == "photo" { app.set("accent", "sakura".into()); }
+                        }
+                        app.set("backgroundMode", "gradient".into());
+                        app.slider = None;
                     }
                     w::divider(ui, &p);
                     let (mut blur, mut dim) = app.slider.unwrap_or((s.settings_f("bgBlur", 0.0), s.settings_f("bgDim", 0.35)));
@@ -1193,13 +1283,15 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         ui.spacing_mut().slider_width = ui.available_width() - 60.0;
                         ui.visuals_mut().selection.bg_fill = p.accent; ui.visuals_mut().widgets.inactive.bg_fill = p.glass_high;
-                        ui.label(RichText::new(crate::tr!("Размытие", "Blur")).color(p.text));
-                        let r1 = ui.add(egui::Slider::new(&mut blur, 0.0..=1.0).show_value(false).trailing_fill(true));
-                        ui.label(RichText::new(crate::tr!("Затемнение", "Dimming")).color(p.text));
-                        let r2 = ui.add(egui::Slider::new(&mut dim, 0.0..=1.0).show_value(false).trailing_fill(true));
-                        if r1.changed() || r2.changed() { app.slider = Some((blur, dim)); }
-                        // Blur is rebuilt on release (it is the costly part); dimming follows live.
-                        if (r1.drag_stopped() || r2.drag_stopped() || ((r1.changed() || r2.changed()) && !r1.dragged() && !r2.dragged())) && app.slider.is_some() {
+                        let mut slider = |name: &str, value: &mut f32| {
+                            ui.label(RichText::new(name).color(p.text));
+                            let r = ui.add(egui::Slider::new(value, 0.0..=1.0).show_value(false).trailing_fill(true));
+                            (r.changed(), r.drag_stopped() || (r.changed() && !r.dragged()))
+                        };
+                        let a = if is_video { (false, false) } else { slider(crate::tr!("Размытие", "Blur"), &mut blur) };
+                        let b = slider(crate::tr!("Затемнение", "Dimming"), &mut dim);
+                        if a.0 || b.0 { app.slider = Some((blur, dim)); }
+                        if (a.1 || b.1) && app.slider.is_some() {
                             store::update(|st| { st.set("bgBlur", (blur as f64).into()); st.set("bgDim", (dim as f64).into()); });
                             app.slider = None;
                         }
@@ -1577,6 +1669,19 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn paint_video(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, dim: f32) -> Result<(), String> {
+        if self.movie.is_none() {
+            if self.shared.lock().unwrap().busy.is_some() { return Ok(()); }
+            self.movie = Some(video::Player::open(&video::file())?);
+        }
+        if let Some(tex) = self.movie.as_mut().unwrap().tick(ctx)? {
+            self.video_failed = false;
+            backdrop::cover(painter, rect, tex);
+            painter.rect_filled(rect, 0.0, alpha(Color32::BLACK, dim.clamp(0.0, 1.0)));
+        }
+        Ok(())
+    }
+
     /// One frame of the window (also driven headless by the screenshot test).
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.frames += 1;
@@ -1600,8 +1705,28 @@ impl App {
 
         egui::CentralPanel::default().frame(Frame::new().fill(Color32::TRANSPARENT)).show(ctx, |ui| {
             let full = ui.max_rect();
-            let animated = backdrop::paint(ctx, ui.painter(), full, &p, blur, dim, energy);
-            if animated { ctx.request_repaint_after(Duration::from_millis(50)); }
+            let mode = backdrop::mode(&s);
+            let visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) && !super::hidden();
+            if mode != "video" || !visible { self.movie = None; }
+            match mode {
+                "space" if visible => self.sky.paint(ui.painter(), full, st.state == State::Connected),
+                "video" if visible => {
+                    ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+                    if let Err(e) = self.paint_video(ctx, ui.painter(), full, dim) {
+                        self.movie = None;
+                        self.video_failed = true;
+                        self.set("backgroundMode", "gradient".into());
+                        self.toast(e);
+                    }
+                }
+                _ if visible => {
+                    let photo = (mode == "photo").then_some(blur);
+                    if backdrop::paint(ctx, ui.painter(), full, &p, photo, dim, energy) {
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
+                _ => {}
+            }
             if self.in_settings { self.settings(ui); }
             else { match self.tab { Tab::Home => self.home(ui), Tab::Servers => self.servers(ui), Tab::Stats => self.stats(ui) } }
         });

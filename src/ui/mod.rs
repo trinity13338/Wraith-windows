@@ -2,6 +2,8 @@
 
 pub mod app;
 pub mod backdrop;
+mod space;
+mod video;
 pub mod flags;
 pub mod icon;
 pub mod icons;
@@ -48,6 +50,10 @@ pub fn set_dark_title_bar(dark: bool) {
     let h = HWND.load(Ordering::Relaxed); if h == 0 { return; }
     let dark: i32 = dark as i32;
     unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h as _, 20, &dark as *const i32 as *const _, 4) };
+}
+pub fn hidden() -> bool {
+    let h = HWND.load(Ordering::Relaxed);
+    h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h as _) == 0 }
 }
 pub fn hide_window() {
     let h = HWND.load(Ordering::Relaxed);

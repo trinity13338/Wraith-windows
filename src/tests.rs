@@ -374,6 +374,12 @@ fn render_screens() {
     crate::store::init();
     crate::demo();
     crate::store::update(|s| s.set("greetName", "Alex".into()));
+    if let Ok(mode) = std::env::var("WRAITH_SHOT_BACKGROUND") {
+        if mode == "video" {
+            std::fs::copy(std::env::var_os("WRAITH_TEST_VIDEO").expect("test clip"), home.join("background.video")).unwrap();
+        }
+        crate::store::update(|s| s.set("backgroundMode", mode.into()));
+    }
     let (w, h) = (std::env::var("WRAITH_SHOT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(980usize), std::env::var("WRAITH_SHOT_H").ok().and_then(|v| v.parse().ok()).unwrap_or(860usize));
     let ctx = egui::Context::default();
     let mut app = crate::ui::app::App::with_context(&ctx, false);

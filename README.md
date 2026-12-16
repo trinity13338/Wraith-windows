@@ -2,7 +2,7 @@
 
 Native Windows VPN client in Rust (egui) for VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / WireGuard on **Xray-core**. This is the Windows edition of [Wraith for Android](https://github.com/trinity13338/Wraith-android).
 
-> Русский: Wraith для Windows — нативный клиент на Rust на ядре Xray. Он понимает подписки (с заголовками Happ), JSON Xray и авто-конфиги с балансировщиками. Язык интерфейса — русский или английский, по языку системы. Работает в режимах системного прокси и TUN. С версии 0.13 интерфейс и возможности перенесены из Wraith для Android: живой фон или своё фото, акцентные цвета (в том числе акцент Windows), приветствие, внешний IP и задержка через туннель, статистика по дням, которая никуда не отправляется.
+> Русский: Wraith для Windows — нативный клиент на Rust на ядре Xray. Он понимает подписки (с заголовками Happ), JSON Xray и авто-конфиги с балансировщиками. Язык интерфейса — русский или английский, по языку системы. Работает в режимах системного прокси и TUN. С версии 0.13 интерфейс и возможности перенесены из Wraith для Android: градиент, звёздное небо, фото или видео, акцентные цвета (в том числе акцент Windows), приветствие, внешний IP и задержка через туннель, статистика по дням, которая никуда не отправляется.
 
 <p>
 <img src="docs/screens/home-connected.png" width="240">
@@ -10,6 +10,8 @@ Native Windows VPN client in Rust (egui) for VLESS / VMess / Trojan / Shadowsock
 <img src="docs/screens/stats.png" width="240">
 <img src="docs/screens/settings.png" width="240">
 </p>
+
+Для видеофона нужен FFmpeg. Wraith ищет `ffmpeg.exe` рядом с приложением и в PATH. Выберите **Настройки → Фон, цвета и приветствие → Видео**. В том же меню можно включить «Космос».
 
 ## Download
 
@@ -24,7 +26,8 @@ Get the latest [release](https://github.com/trinity13338/Wraith-windows/releases
 ## Features
 
 - **The Android app's interface (0.13).**
-  - Your own photo as the background (blur and dimming), or a live gradient that reacts to the connection.
+  - In **Settings → Background, colours and greeting**, choose a live gradient, Space, a photo or a video. The stars in Space drift slowly on black and accelerate in a new direction on each connection.
+  - For video backgrounds, install FFmpeg so `ffmpeg.exe` is on PATH or place it next to Wraith. Choose an MP4, M4V, MOV, WebM, MKV or AVI file. Wraith saves a local copy and loops it silently at 24 fps. Adjust the dimming in the same menu. Switching backgrounds keeps your saved photo and clip.
   - Accent colours: presets, the colour of your photo, or the Windows accent colour.
   - A greeting, live stats in a fixed grid (time, exit IP, delay through the tunnel, speed), a connect button with packets running through it at the speed of the traffic, and a floating tab bar: Home, Servers, Statistics, Settings.
 - **Statistics that stay on the computer.** Live speed chart, this session, and daily totals for the last 14 days in `traffic.json`. Nothing is uploaded.
@@ -33,7 +36,7 @@ Get the latest [release](https://github.com/trinity13338/Wraith-windows/releases
 - **Import.** Share links, HTTPS subscriptions with Happ headers (usage, expiry, announce, routing profile), and full Xray JSON, including multi-server configs with balancers (`leastPing` + `observatory`).
 - **Russian or English** interface, picked from the Windows display language.
 - **System proxy and TUN** as independent switches; both are on by default. In TUN mode, routing rules can match programs (`.exe`).
-- **Latency checks through the proxy.**
+- **Latency checks through the proxy.** Each row shows its result as soon as it finishes.
   - Every server of an auto config is checked, and the best result counts.
   - Keep-alive mode measures the server round trip without the handshake.
   - TCP and ICMP checks are available too.

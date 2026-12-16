@@ -1,5 +1,4 @@
-//! Full-window backdrop, as on Android: the user's photo (blurred and dimmed) or a slow animated
-//! aurora in the accent colour that brightens when connected. The photo stays in Wraith's folder.
+//! Background selection, photo textures and the live gradient. Photos are kept in the app folder.
 
 use super::theme::{self, alpha, Palette};
 use egui::{pos2, Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, TextureHandle, TextureOptions};
@@ -107,16 +106,41 @@ fn texture(ctx: &Context, blur_amount: f32) -> Option<TextureHandle> {
     Some(t)
 }
 
-/// Paints the backdrop over `rect`. `energy` follows the connection (0.8 off … 1.25 connected).
-pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, p: &Palette, blur_amount: f32, dim: f32, energy: f32) -> bool {
+pub fn mode(settings: &crate::json::Obj) -> &'static str {
+    use crate::json::Get;
+    match settings.s("backgroundMode").as_str() {
+        "space" => "space",
+        "video" => "video",
+        "gradient" => "gradient",
+        _ if has_photo() => "photo",
+        _ => "gradient",
+    }
+}
+
+pub fn title(mode: &str) -> &'static str {
+    match mode {
+        "space" => crate::tr!("Космос", "Space"),
+        "video" => crate::tr!("Видео", "Video"),
+        "photo" => crate::tr!("Своё фото", "Own photo"),
+        _ => crate::tr!("Живой градиент", "Live gradient"),
+    }
+}
+
+pub fn cover(painter: &Painter, rect: Rect, tex: &TextureHandle) {
+    if !rect.is_positive() { return; }
+    // Cover: fill the window, crop the overflow.
+    let [tw, th] = tex.size(); let (tw, th) = (tw as f32, th as f32);
+    let scale = (rect.width() / tw).max(rect.height() / th);
+    let (vw, vh) = (rect.width() / scale / tw, rect.height() / scale / th);
+    let uv = Rect::from_min_size(pos2((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), egui::vec2(vw, vh));
+    painter.image(tex.id(), rect, uv, Color32::WHITE);
+}
+
+/// Paints a gradient or photo. The return value requests another animation frame.
+pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, p: &Palette, photo_blur: Option<f32>, dim: f32, energy: f32) -> bool {
     painter.rect_filled(rect, 0.0, p.bg);
-    if let Some(tex) = texture(ctx, blur_amount) {
-        // Cover: fill the window, crop the overflow.
-        let [tw, th] = tex.size(); let (tw, th) = (tw as f32, th as f32);
-        let scale = (rect.width() / tw).max(rect.height() / th);
-        let (vw, vh) = (rect.width() / scale / tw, rect.height() / scale / th);
-        let uv = Rect::from_min_size(pos2((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), egui::vec2(vw, vh));
-        painter.image(tex.id(), rect, uv, Color32::WHITE);
+    if let Some(tex) = photo_blur.and_then(|blur| texture(ctx, blur)) {
+        cover(painter, rect, &tex);
         vertical_gradient(painter, rect, &[(0.0, alpha(Color32::BLACK, 0.15 + dim * 0.35)), (0.42, alpha(Color32::BLACK, 0.1 + dim * 0.45)), (1.0, alpha(p.bg, 0.82 + dim * 0.16))]);
         return false;
     }

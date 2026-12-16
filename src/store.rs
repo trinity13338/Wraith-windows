@@ -46,7 +46,9 @@ pub fn init() {
 
 /// Locked state. Keep the guard short: never hold it across network or process waits.
 pub fn get() -> MutexGuard<'static, AppState> { STATE.get().expect("store").lock().unwrap_or_else(|e| e.into_inner()) }
-/// Changes on every save, so views can refresh cached data.
+/// Refresh cached views without scheduling disk I/O for each individual ping.
+pub fn invalidate_views() { REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+
 pub fn revision() -> u64 { REVISION.load(std::sync::atomic::Ordering::Relaxed) }
 
 /// A setting when the store is loaded (the installer may run before it), else "".
@@ -60,7 +62,7 @@ pub fn update<R>(f: impl FnOnce(&mut AppState) -> R) -> R {
 /// The change is visible at once (the revision moves); encrypting and writing happen on a background
 /// thread, and changes in quick succession are written once. [flush] writes what is pending (on exit).
 pub fn save() {
-    REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    invalidate_views();
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if cfg!(test) { write_now(); return; }
     let tx = WRITER.get_or_init(|| {
