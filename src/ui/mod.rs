@@ -4,6 +4,7 @@ pub mod app;
 pub mod backdrop;
 mod space;
 mod video;
+mod weather;
 pub mod flags;
 pub mod icon;
 pub mod icons;

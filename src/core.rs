@@ -26,7 +26,12 @@ pub struct Status {
 static STATUS: Mutex<Status> = Mutex::new(Status { state: State::Off, error: String::new(), profile_id: String::new(), profile_name: String::new(), engine: "Xray", tun: false, since: None, rx: 0, tx: 0, rx_rate: 0, tx_rate: 0 });
 pub fn status() -> Status { STATUS.lock().unwrap().clone() }
 fn set_state(state: State, error: Option<String>) {
-    let mut s = STATUS.lock().unwrap(); s.state = state; if let Some(e) = error { s.error = e; }
+    {
+        let mut status = STATUS.lock().unwrap();
+        status.state = state;
+        if let Some(error) = error { status.error = error; }
+    }
+    crate::ui::repaint();
 }
 
 struct Running { child: Arc<Mutex<Child>>, proxy_mode: bool, stats_port: u16, tags: Vec<String> }
@@ -60,8 +65,16 @@ fn start_connect(profile: Profile) {
             let mut s = STATUS.lock().unwrap();
             *s = Status { state: State::Connecting, error: String::new(), profile_id: profile.id.clone(), profile_name: profile.name.clone(), engine: "Xray",tun: crate::model::uses_tun(&crate::store::get().settings), since: None, rx: 0, tx: 0, rx_rate: 0, tx_rate: 0 };
         }
+        crate::ui::repaint();
         match start(&profile, session) {
-            Ok(()) => { let mut s = STATUS.lock().unwrap(); s.state = State::Connected; s.since = Some(Instant::now()); }
+            Ok(()) => {
+                {
+                    let mut status = STATUS.lock().unwrap();
+                    status.state = State::Connected;
+                    status.since = Some(Instant::now());
+                }
+                crate::ui::repaint();
+            }
             Err(e) => { let e = crate::log::safe(e); crate::log::add(crate::trf!("Подключение не удалось: {e}", "Connection failed: {e}")); stop_running(true); set_state(State::Off, Some(e)); }
         }
     });

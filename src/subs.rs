@@ -9,7 +9,7 @@ use std::time::Duration;
 pub const PARSE_VERSION: i64 = 1;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Panels (Remnawave) return per-host Xray JSON for this Happ signature.
-const HAPP_AGENT: &str = "Happ/4.4.1/Android";
+const HAPP_AGENT: &str = "Happ/1337/Windows";
 
 pub fn create(url: &str) -> Result<Subscription, String> {
     let u = url::Url::parse(url.trim()).map_err(|_| crate::tr!("Некорректный адрес подписки.", "Invalid subscription address."))?;

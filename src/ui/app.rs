@@ -1,7 +1,7 @@
 //! Main window, laid out like Wraith for Android 0.13: a selectable backdrop, the Home,
 //! Servers and Statistics tabs on a floating bar, Settings as its own stack of pages, and dialogs.
 
-use super::{backdrop, space, video};
+use super::{backdrop, space, video, weather};
 use super::icons::{self, Ic};
 use super::theme::{self, alpha, Palette};
 use super::widgets::{self as w, font, font_m, Trailing};
@@ -68,6 +68,7 @@ pub struct App {
     history: (Obj, Option<Instant>),
     slider: Option<(f32, f32)>,
     sky: space::Sky,
+    precipitation: Option<weather::Precipitation>,
     movie: Option<video::Player>,
     video_failed: bool,
     start_hidden: bool, frames: u64,
@@ -219,7 +220,7 @@ impl App {
         super::set_context(ctx.clone());
         backdrop::load();
         let mut app = App { pal, tab: Tab::Home, in_settings: false, pages: vec![], search: String::new(), modal: None, shared: shared(),
-            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, sky: space::Sky::default(), movie: None, video_failed: false, start_hidden, frames: 0, _tray: None, tray_checked: None, tray_light: None };
+            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, sky: space::Sky::default(), precipitation: None, movie: None, video_failed: false, start_hidden, frames: 0, _tray: None, tray_checked: None, tray_light: None };
         match std::env::args().find_map(|a| a.strip_prefix("--page=").map(String::from)).as_deref() {
             Some("servers") => app.tab = Tab::Servers, Some("stats") => app.tab = Tab::Stats,
             Some("settings") => app.in_settings = true,
@@ -1243,6 +1244,8 @@ impl App {
                 for (value, icon, hint) in [
                     ("gradient", Ic::Palette, ""),
                     ("space", Ic::Sparkle, crate::tr!("Звёзды ускоряются при подключении", "Stars accelerate when connected")),
+                    ("rain", Ic::Pulse, ""),
+                    ("snow", Ic::Sparkle, ""),
                     ("photo", Ic::Image, ""),
                     ("video", Ic::Layers, crate::tr!("По кругу, без звука · FFmpeg", "Loops without sound · FFmpeg")),
                 ] {
@@ -1255,6 +1258,28 @@ impl App {
                             "video" if app.video_failed || !video::file().is_file() => app.pick_background(true),
                             _ => app.set("backgroundMode", value.into()),
                         }
+                    }
+                }
+                if weather::Weather::from_mode(mode).is_some() {
+                    let title = crate::tr!("Обои под осадками", "Wallpaper behind precipitation");
+                    let mut values = vec!["black"];
+                    let mut labels = vec![crate::tr!("Чёрный фон", "Black background")];
+                    if backdrop::has_photo() {
+                        values.push("photo");
+                        labels.push(backdrop::title("photo"));
+                    }
+                    if video::file().is_file() {
+                        values.push("video");
+                        labels.push(backdrop::title("video"));
+                    }
+                    let current = s.s("weatherWallpaper");
+                    let selected = values.iter().position(|v| *v == current).unwrap_or(0);
+                    w::divider(ui, &p);
+                    let subtitle = if values.len() == 1 {
+                        crate::tr!("Сначала добавьте фото или видео в разделе «Фон»", "Add a photo or video in Background first")
+                    } else { "" };
+                    if w::setting_row(ui, &p, title, subtitle, Some(Ic::Image), false, Trailing::Text(labels[selected]), values.len() > 1).clicked() {
+                        app.choice(title, &labels, &values, "weatherWallpaper");
                     }
                 }
                 if mode == "photo" || mode == "video" {
@@ -1707,25 +1732,38 @@ impl App {
             let full = ui.max_rect();
             let mode = backdrop::mode(&s);
             let visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) && !super::hidden();
-            if mode != "video" || !visible { self.movie = None; }
-            match mode {
-                "space" if visible => self.sky.paint(ui.painter(), full, st.state == State::Connected),
-                "video" if visible => {
-                    ui.painter().rect_filled(full, 0.0, Color32::BLACK);
-                    if let Err(e) = self.paint_video(ctx, ui.painter(), full, dim) {
+            let weather = weather::Weather::from_mode(mode);
+            let surface = if weather.is_some() { s.s_or("weatherWallpaper", "black") }
+                else { mode.into() };
+            if surface != "video" || !visible { self.movie = None; }
+            let active_weather = weather.filter(|_| visible && st.state == State::Connected);
+            if active_weather.is_none() { self.precipitation = None; }
+            if visible {
+                let painter = ui.painter();
+                if surface == "video" {
+                    painter.rect_filled(full, 0.0, Color32::BLACK);
+                    if let Err(e) = self.paint_video(ctx, painter, full, dim) {
                         self.movie = None;
                         self.video_failed = true;
-                        self.set("backgroundMode", "gradient".into());
+                        if weather.is_some() { self.set("weatherWallpaper", "black".into()); }
+                        else { self.set("backgroundMode", "gradient".into()); }
                         self.toast(e);
                     }
+                } else if weather.is_some() {
+                    painter.rect_filled(full, 0.0, Color32::BLACK);
+                    if surface == "photo" { backdrop::paint_photo(ctx, painter, full, &p, blur, dim); }
+                } else if mode == "space" {
+                    self.sky.paint(painter, full, st.state == State::Connected);
+                } else if backdrop::paint(ctx, painter, full, &p, (mode == "photo").then_some(blur), dim, energy) {
+                    ctx.request_repaint_after(Duration::from_millis(50));
                 }
-                _ if visible => {
-                    let photo = (mode == "photo").then_some(blur);
-                    if backdrop::paint(ctx, ui.painter(), full, &p, photo, dim, energy) {
-                        ctx.request_repaint_after(Duration::from_millis(50));
+                if let Some(kind) = active_weather {
+                    let now = ctx.input(|i| i.time);
+                    if self.precipitation.as_ref().is_none_or(|effect| effect.kind() != kind) {
+                        self.precipitation = Some(weather::Precipitation::new(kind, now));
                     }
+                    if let Some(effect) = &mut self.precipitation { effect.paint(painter, full, now); }
                 }
-                _ => {}
             }
             if self.in_settings { self.settings(ui); }
             else { match self.tab { Tab::Home => self.home(ui), Tab::Servers => self.servers(ui), Tab::Stats => self.stats(ui) } }

@@ -110,6 +110,8 @@ pub fn mode(settings: &crate::json::Obj) -> &'static str {
     use crate::json::Get;
     match settings.s("backgroundMode").as_str() {
         "space" => "space",
+        "rain" => "rain",
+        "snow" => "snow",
         "video" => "video",
         "gradient" => "gradient",
         _ if has_photo() => "photo",
@@ -120,6 +122,8 @@ pub fn mode(settings: &crate::json::Obj) -> &'static str {
 pub fn title(mode: &str) -> &'static str {
     match mode {
         "space" => crate::tr!("Космос", "Space"),
+        "rain" => crate::tr!("Дождь", "Rain"),
+        "snow" => crate::tr!("Снег", "Snow"),
         "video" => crate::tr!("Видео", "Video"),
         "photo" => crate::tr!("Своё фото", "Own photo"),
         _ => crate::tr!("Живой градиент", "Live gradient"),
@@ -136,12 +140,17 @@ pub fn cover(painter: &Painter, rect: Rect, tex: &TextureHandle) {
     painter.image(tex.id(), rect, uv, Color32::WHITE);
 }
 
+pub fn paint_photo(ctx: &Context, painter: &Painter, rect: Rect, p: &Palette, blur: f32, dim: f32) -> bool {
+    let Some(tex) = texture(ctx, blur) else { return false; };
+    cover(painter, rect, &tex);
+    vertical_gradient(painter, rect, &[(0.0, alpha(Color32::BLACK, 0.15 + dim * 0.35)), (0.42, alpha(Color32::BLACK, 0.1 + dim * 0.45)), (1.0, alpha(p.bg, 0.82 + dim * 0.16))]);
+    true
+}
+
 /// Paints a gradient or photo. The return value requests another animation frame.
 pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, p: &Palette, photo_blur: Option<f32>, dim: f32, energy: f32) -> bool {
     painter.rect_filled(rect, 0.0, p.bg);
-    if let Some(tex) = photo_blur.and_then(|blur| texture(ctx, blur)) {
-        cover(painter, rect, &tex);
-        vertical_gradient(painter, rect, &[(0.0, alpha(Color32::BLACK, 0.15 + dim * 0.35)), (0.42, alpha(Color32::BLACK, 0.1 + dim * 0.45)), (1.0, alpha(p.bg, 0.82 + dim * 0.16))]);
+    if photo_blur.is_some_and(|blur| paint_photo(ctx, painter, rect, p, blur, dim)) {
         return false;
     }
     let t = ctx.input(|i| i.time) as f32;
