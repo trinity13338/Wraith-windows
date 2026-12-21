@@ -28,9 +28,9 @@ pub fn run() -> eframe::Result<()> {
 }
 
 impl eframe::App for Setup {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let p = self.pal; let step = self.step.lock().unwrap().clone();
-        egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::same(28))).show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let p = self.pal; let step = self.step.lock().unwrap().clone(); let ctx = ui.ctx().clone();
+        egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::same(28))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, CornerRadius::same(16), p.accent_soft);

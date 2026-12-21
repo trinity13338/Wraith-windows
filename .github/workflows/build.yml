@@ -10,7 +10,7 @@ on:
       base:
         description: "Earlier release tag to take xray.exe, wintun.dll and the geo files from"
         required: true
-        default: "v0.12.5"
+        default: "v0.13.4"
 
 permissions:
   contents: read
@@ -56,9 +56,10 @@ jobs:
           $name = "Wraith-Windows-${{ steps.v.outputs.version }}-x64"
           $src = (Get-ChildItem base\x -Directory | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force "out\$name" | Out-Null
-          foreach ($f in "xray.exe", "wintun.dll", "geoip.dat", "geosite.dat", "LICENSE-Xray.txt", "LICENSE-Wintun.txt", "README.txt") { Copy-Item "$src\$f" "out\$name\" }
+          foreach ($f in "xray.exe", "wintun.dll", "geoip.dat", "geosite.dat", "LICENSE-Xray.txt", "LICENSE-Wintun.txt") { Copy-Item "$src\$f" "out\$name\" }
           Copy-Item target\release\Wraith.exe "out\$name\"
           Copy-Item LICENSE "out\$name\LICENSE.txt"
+          Copy-Item README.md, THIRD_PARTY_NOTICES.md "out\$name\"
           Copy-Item assets\LICENSE-flag-icons.txt "out\$name\"
           Compress-Archive -Path "out\$name" -DestinationPath "out\$name.zip"
 

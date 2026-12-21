@@ -1,7 +1,8 @@
-//! Main window, laid out like Wraith for Android 0.13: a selectable backdrop, the Home,
-//! Servers and Statistics tabs on a floating bar, Settings as its own stack of pages, and dialogs.
+//! Main window, laid out like Wraith for Android 0.14: a selectable backdrop (including Matrix),
+//! Liquid Glass surfaces over a live copy of it, the GlassLens bottom navigation, Settings as its
+//! own stack of pages, and dialogs.
 
-use super::{backdrop, space, video, weather};
+use super::{backdrop, glass, matrix, space, video, weather};
 use super::icons::{self, Ic};
 use super::theme::{self, alpha, Palette};
 use super::widgets::{self as w, font, font_m, Trailing};
@@ -69,11 +70,15 @@ pub struct App {
     slider: Option<(f32, f32)>,
     sky: space::Sky,
     precipitation: Option<weather::Precipitation>,
+    matrix: matrix::MatrixField,
     movie: Option<video::Player>,
     video_failed: bool,
     start_hidden: bool, frames: u64,
     _tray: Option<tray_icon::TrayIcon>,
     tray_checked: Option<Instant>, tray_light: Option<bool>,
+    /// Liquid Glass renderer resources (None without wgpu, e.g. the headless screenshot harness).
+    glass: Option<glass::Runtime>,
+    matrix_last: f64,
 }
 
 /// Busy label, toasts and running checks outlive a window: it is closed into the tray and reopened.
@@ -207,20 +212,24 @@ fn rate(v: i64) -> String { crate::trf!("{}/с", "{}/s", util::bytes(v)) }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, start_hidden: bool, connect: bool) -> Self {
-        let mut app = Self::with_context(&cc.egui_ctx, start_hidden);
+        theme::install_fonts(&cc.egui_ctx);
+        let fonts = theme::fonts().unwrap_or_default();
+        let runtime = glass::init(cc, fonts);
+        let mut app = Self::build(&cc.egui_ctx, start_hidden, runtime);
         // The tray lives with the window's event loop; its menu works while the window is hidden.
         app._tray = super::tray::create();
         startup(connect);
         app
     }
-    pub fn with_context(ctx: &egui::Context, start_hidden: bool) -> Self {
+    pub fn with_context(ctx: &egui::Context, start_hidden: bool) -> Self { Self::build(ctx, start_hidden, None) }
+    fn build(ctx: &egui::Context, start_hidden: bool, runtime: Option<glass::Runtime>) -> Self {
         theme::install_fonts(ctx);
         let pal = current_palette();
         theme::apply(ctx, &pal);
         super::set_context(ctx.clone());
         backdrop::load();
         let mut app = App { pal, tab: Tab::Home, in_settings: false, pages: vec![], search: String::new(), modal: None, shared: shared(),
-            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, sky: space::Sky::default(), precipitation: None, movie: None, video_failed: false, start_hidden, frames: 0, _tray: None, tray_checked: None, tray_light: None };
+            profiles: vec![], subs: vec![], revision: u64::MAX, manual_collapsed: false, log_cache: (u64::MAX, String::new()), history: (Obj::new(), None), slider: None, sky: space::Sky::default(), precipitation: None, matrix: matrix::MatrixField::default(), movie: None, video_failed: false, start_hidden, frames: 0, glass: runtime, matrix_last: 0.0, _tray: None, tray_checked: None, tray_light: None };
         match std::env::args().find_map(|a| a.strip_prefix("--page=").map(String::from)).as_deref() {
             Some("servers") => app.tab = Tab::Servers, Some("stats") => app.tab = Tab::Stats,
             Some("settings") => app.in_settings = true,
@@ -569,7 +578,7 @@ impl App {
             let release = app.shared.lock().unwrap().release.clone();
             if let Some(r) = release {
                 ui.add_space(10.0);
-                let resp = w::glass(&p, 20).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                let resp = w::card(ui, &p, 20, Margin::symmetric(16, 12), |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover()); icons::paint(ui.painter(), ir, Ic::Sparkle, p.accent);
@@ -597,7 +606,7 @@ impl App {
 
     fn server_card(&mut self, ui: &mut Ui, selected: Option<&Profile>, sub_name: &str) {
         let p = self.pal;
-        let resp = w::glass(&p, 26).inner_margin(Margin::same(14)).show(ui, |ui| {
+        let resp = w::card(ui, &p, 26, Margin::same(14), |ui| {
             ui.set_width(ui.available_width());
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
             let badge = Rect::from_min_size(rect.min, vec2(52.0, 52.0));
@@ -686,7 +695,7 @@ impl App {
     fn empty_servers(&mut self, ui: &mut Ui) {
         let p = self.pal;
         ui.add_space(10.0);
-        w::glass(&p, 28).inner_margin(Margin::same(24)).show(ui, |ui| {
+        w::card(ui, &p, 28, Margin::same(24), |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
@@ -800,9 +809,17 @@ impl App {
         let live = st.profile_id == pr.id && st.state == State::Connected;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::click());
         let t = ui.ctx().animate_bool_with_time(response.id.with("sel"), selected, 0.2);
-        let fill = theme::lerp(p.glass, p.accent_soft, t);
-        let edge = theme::lerp(p.stroke, alpha(p.accent, 0.6), t);
-        ui.painter().rect(rect, CornerRadius::same(22), fill, Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+        let press = glass::press(ui.ctx(), response.id, response.is_pointer_button_down_on());
+        if glass::enabled() {
+            let mut style = glass::control(&p, press);
+            style.corner_radius = 22.0;
+            style.tint = alpha(theme::lerp(p.surface_high, p.accent, t * 0.55), 0.72 * (1.0 - 0.55 * press.clamp(0.0, 1.0)));
+            glass::paint(ui, glass::swell(rect, press), &style);
+        } else {
+            let fill = theme::lerp(p.glass, p.accent_soft, t);
+            let edge = theme::lerp(p.stroke, alpha(p.accent, 0.6), t);
+            ui.painter().rect(rect, CornerRadius::same(22), fill, Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+        }
         if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(22), alpha(p.text, 0.03)); }
         let badge = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 21.0), vec2(42.0, 42.0));
         w::flag_badge(ui, &p, badge, &pr.name, selected, pr.favorite);
@@ -817,7 +834,7 @@ impl App {
             let time = ui.ctx().input(|i| i.time) as f32;
             let pts: Vec<egui::Pos2> = (0..=24).map(|i| { let a = time * 5.0 + i as f32 / 24.0 * 4.4; pos2(c.x + 8.0 * a.cos(), c.y + 8.0 * a.sin()) }).collect();
             ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0_f32, p.accent)));
-            ui.ctx().request_repaint_after(Duration::from_millis(30));
+            ui.ctx().request_repaint();
             right -= 30.0;
         } else if pr.latency > 0 || !pr.ping_error.is_empty() {
             let c = w::latency_color(&p, if pr.latency > 0 { pr.latency } else { -1 });
@@ -858,7 +875,7 @@ impl App {
                 ui.label(RichText::new(crate::tr!("Считается только на этом компьютере и никуда не отправляется", "Counted on this computer only, never sent anywhere")).font(font(12.5)).color(p.muted));
             });
             ui.add_space(12.0);
-            w::glass(&p, 28).inner_margin(Margin::same(20)).show(ui, |ui| {
+            w::card(ui, &p, 28, Margin::same(20), |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -902,7 +919,7 @@ impl App {
             });
             w::section_title(ui, &p, crate::tr!("Последние 14 дней", "Last 14 days"));
             let days = crate::stats::last_days(&app.history.0, 14);
-            w::glass(&p, 28).inner_margin(Margin::same(20)).show(ui, |ui| {
+            w::card(ui, &p, 28, Margin::same(20), |ui| {
                 ui.set_width(ui.available_width());
                 let today = days.last().map(|d| d.1).unwrap_or(0);
                 let week: i64 = days.iter().rev().take(7).map(|d| d.1).sum();
@@ -952,7 +969,7 @@ impl App {
         let rules = store::get().rules.len();
         self.column(ui, "settings", 680.0, |app, ui| {
             ui.label(RichText::new(crate::tr!("Настройки", "Settings")).font(font(30.0)).color(p.text));
-            ui.label(RichText::new(format!("Wraith {} · Xray", env!("CARGO_PKG_VERSION"))).font(font(12.5)).color(p.muted));
+            ui.label(RichText::new(format!("Wraith {} · Xray — {}", env!("CARGO_PKG_VERSION"), crate::tr!("большое обновление", "big update"))).font(font(12.5)).color(p.muted));
             w::section_title(ui, &p, crate::tr!("Подключение", "Connection"));
             w::group(ui, &p, |ui| {
                 if w::setting_row(ui, &p, crate::tr!("Маршрутизация", "Routing"), &crate::trf!("Своих правил: {rules}", "Custom rules: {rules}"), Some(Ic::Route), false, Trailing::Chevron, true).clicked() { app.pages.push(Page::Routing); }
@@ -1021,7 +1038,7 @@ impl App {
                 }
                 w::divider(ui, &p);
                 if w::setting_row(ui, &p, crate::tr!("О Wraith", "About Wraith"), "", Some(Ic::Info), false, Trailing::Chevron, true).clicked() {
-                    app.modal = Some(Modal::Info { title: format!("Wraith {}", env!("CARGO_PKG_VERSION")), text: crate::trf!("Клиент для VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и WireGuard на ядре Xray.\n\nНикакой статистики об использовании не собирается. Обновления проверяются через GitHub, в запросе только версия приложения.\n\nЛицензия GPL-3.0-or-later. Xray-core — MPL-2.0, флаги — flag-icons (MIT).\n\nhttps://github.com/{}", "A client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard on the Xray core.\n\nNo usage statistics are collected. Updates are checked on GitHub; the request carries only the app version.\n\nLicence GPL-3.0-or-later. Xray-core — MPL-2.0, flags — flag-icons (MIT).\n\nhttps://github.com/{}", updater::REPO), copy: false });
+                    app.modal = Some(Modal::Info { title: format!("Wraith {} — {}", env!("CARGO_PKG_VERSION"), crate::tr!("большое обновление", "big update")), text: crate::trf!("Клиент для VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и WireGuard на ядре Xray.\n\nЧто нового в 0.14.0: Liquid Glass по всему интерфейсу, интерактивное стекло на нажатие, GlassLens-навигация, анимации на нативной частоте до 120 Гц и Matrix.\n\nНикакой статистики об использовании не собирается. Обновления проверяются через GitHub, в запросе только версия приложения.\n\nЛицензия GPL-3.0-or-later. Xray-core — MPL-2.0, флаги — flag-icons (MIT), egui_glass — heonny/egui-glass (MIT), GlassLens — bilalgursen/liquid-glass (MIT).\n\nhttps://github.com/{}", "A client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and WireGuard on the Xray core.\n\nWhat's new in 0.14.0: Liquid Glass throughout, interactive press glass, GlassLens navigation, native refresh-rate animations up to 120 Hz, and Matrix.\n\nNo usage statistics are collected. Updates are checked on GitHub; the request carries only the app version.\n\nLicence GPL-3.0-or-later. Xray-core — MPL-2.0, flags — flag-icons (MIT), egui_glass — heonny/egui-glass (MIT), GlassLens — bilalgursen/liquid-glass (MIT).\n\nhttps://github.com/{}", updater::REPO), copy: false });
                 }
                 w::divider(ui, &p);
                 if w::setting_row(ui, &p, crate::tr!("Исходный код", "Source code"), &format!("github.com/{}", updater::REPO), Some(Ic::Link), false, Trailing::Chevron, true).clicked() { util::open_url(&format!("https://github.com/{}", updater::REPO)); }
@@ -1244,6 +1261,7 @@ impl App {
                 for (value, icon, hint) in [
                     ("gradient", Ic::Palette, ""),
                     ("space", Ic::Sparkle, crate::tr!("Звёзды ускоряются при подключении", "Stars accelerate when connected")),
+                    ("matrix", Ic::Code, crate::tr!("Цифровой дождь в выбранном цвете при подключении", "Digital rain in the accent colour when connected")),
                     ("rain", Ic::Pulse, ""),
                     ("snow", Ic::Sparkle, ""),
                     ("photo", Ic::Image, ""),
@@ -1372,7 +1390,7 @@ impl App {
                 if w::icon_btn(ui, &p, Ic::Copy, crate::tr!("Скопировать", "Copy"), 44.0, false).clicked() { ui.ctx().copy_text(crate::log::text()); app.toast(crate::tr!("Журнал скопирован", "Log copied")); }
             });
             ui.add_space(12.0);
-            w::glass(&p, 22).inner_margin(Margin::same(16)).show(ui, |ui| {
+            w::card(ui, &p, 22, Margin::same(16), |ui| {
                 ScrollArea::both().id_salt("log").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                     let text = if self.log_cache.1.trim().is_empty() { crate::tr!("Пусто", "Empty").to_string() } else { self.log_cache.1.clone() };
                     ui.add(egui::Label::new(RichText::new(text).font(egui::FontId::monospace(11.5)).color(p.text)).extend());
@@ -1389,8 +1407,12 @@ impl App {
         let mut keep = true;
         let mut after: Option<Box<dyn FnOnce(&mut App)>> = None;
         let width = (ctx.content_rect().width() - 48.0).min(if matches!(modal, Modal::Editor { .. } | Modal::Info { .. }) { 720.0 } else { 520.0 });
+        let frame = if glass::enabled() { Frame::NONE }
+            else { Frame::new().fill(p.surface).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(28)).inner_margin(Margin::same(24)) };
         let response = egui::Modal::new(egui::Id::new("modal")).backdrop_color(Color32::from_black_alpha(150))
-            .frame(Frame::new().fill(p.surface).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(28)).inner_margin(Margin::same(24))).show(ctx, |ui| {
+            .frame(frame).show(ctx, |ui| {
+            let saved = ui.style().clone();
+            let mut draw = |ui: &mut Ui| {
             ui.set_width(width);
             let title = |ui: &mut Ui, t: &str| { ui.label(RichText::new(t).font(font(22.0)).color(p.text)); };
             match &mut modal {
@@ -1572,6 +1594,10 @@ impl App {
                     });
                 }
             }
+            };
+            if glass::enabled() {
+                egui_glass::Glass::new(glass::card(&p, 28.0, 0.0)).inner_margin(Margin::same(24)).show(ui, |ui| { ui.set_style(saved); draw(ui); });
+            } else { draw(ui); }
         });
         if response.should_close() && !matches!(modal, Modal::Update { .. }) { keep = false; }
         if keep && self.modal.is_none() { self.modal = Some(modal); }
@@ -1589,13 +1615,19 @@ impl App {
         };
         let Some(text) = text else { return };
         egui::Area::new(egui::Id::new("snackbar")).anchor(Align2::CENTER_BOTTOM, [0.0, -104.0]).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
-            Frame::new().fill(p.surface_highest).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::symmetric(18, 13)).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
+            let add = |ui: &mut Ui| {
                 ui.set_max_width(520.0);
                 ui.horizontal(|ui| {
                     if busy.is_some() { ui.add(egui::Spinner::new().size(16.0).color(p.accent)); }
-                    ui.label(RichText::new(text).color(p.text));
+                    ui.label(RichText::new(text.as_str()).color(p.text));
                 });
-            });
+            };
+            if glass::enabled() {
+                let saved = ui.style().clone();
+                egui_glass::Glass::new(glass::control(&p, 0.0)).inner_margin(Margin::symmetric(18, 13)).show(ui, |ui| { ui.set_style(saved); add(ui); });
+            } else {
+                Frame::new().fill(p.surface_highest).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::symmetric(18, 13)).shadow(ctx.style_of(egui::Theme::Dark).visuals.popup_shadow).show(ui, add);
+            }
         });
         ctx.request_repaint_after(Duration::from_millis(500));
     }
@@ -1689,8 +1721,8 @@ fn current_palette() -> Palette {
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { egui::Rgba::from(self.pal.bg).to_array() }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) { self.frame(ctx); }
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { start_ping(None); core::shutdown(); }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) { self.frame_ui(ui); }
+    fn on_exit(&mut self) { start_ping(None); core::shutdown(); }
 }
 
 impl App {
@@ -1707,15 +1739,17 @@ impl App {
         Ok(())
     }
 
-    /// One frame of the window (also driven headless by the screenshot test).
-    pub fn frame(&mut self, ctx: &egui::Context) {
+    /// One frame of the window. eframe 0.35 hands us the root Ui; the headless screenshot
+    /// harness calls it through `Context::run_ui` for the same layout.
+    pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         self.frames += 1;
         if self.tray_checked.map(|t| t.elapsed() >= Duration::from_secs(2)).unwrap_or(true) {
             self.tray_checked = Some(Instant::now());
             if let Some(tray) = &self._tray { super::tray::refresh(tray, &mut self.tray_light); }
         }
         if self.frames == 2 { super::window_ready(self.start_hidden); }
-        self.refresh_cache(ctx);
+        self.refresh_cache(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             if store::get().b("minimizeToTray") && super::tray_available() { ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose); super::hide_window(); }
         }
@@ -1728,41 +1762,78 @@ impl App {
         let (blur, dim) = self.slider.unwrap_or((s.settings_f("bgBlur", 0.0), s.settings_f("bgDim", 0.35)));
         let energy = ctx.animate_value_with_time(egui::Id::new("energy"), match st.state { State::Connected => 1.25, State::Connecting => 1.0, _ => 0.8 }, 1.2);
 
-        egui::CentralPanel::default().frame(Frame::new().fill(Color32::TRANSPARENT)).show(ctx, |ui| {
+        let mode = backdrop::mode(&s);
+        let visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) && !super::hidden();
+        let weather = weather::Weather::from_mode(mode);
+        let surface = if weather.is_some() { s.s_or("weatherWallpaper", "black") } else { mode.into() };
+        if surface != "video" || !visible { self.movie = None; }
+        let active_weather = weather.filter(|_| visible && st.state == State::Connected);
+        if active_weather.is_none() { self.precipitation = None; }
+        let now = ctx.input(|i| i.time);
+        let connected = st.state == State::Connected;
+        // Advance every simulation once, before any painting: the live-backdrop closure runs twice.
+        if visible {
+            if mode == "space" { self.sky.step(now, connected); }
+            if let Some(kind) = active_weather {
+                if self.precipitation.as_ref().is_none_or(|effect| effect.kind() != kind) {
+                    self.precipitation = Some(weather::Precipitation::new(kind, now));
+                }
+                if let Some(effect) = &mut self.precipitation { effect.advance(now); }
+            }
+            if mode == "matrix" {
+                let dt = if self.matrix_last == 0.0 { 0.0 } else { ((now - self.matrix_last) as f32).clamp(0.0, 0.1) };
+                self.matrix.step(connected, dt);
+                self.matrix_last = now;
+            }
+        }
+        // Hand the real photo to egui_glass as a static backdrop (its off-screen copy cannot see
+        // ordinary textures). Only re-upload when the photo or the blur amount changes.
+        if visible && surface == "photo" {
+            if let Some(rt) = self.glass.as_mut() {
+                if let Some((image, stamp, key)) = backdrop::photo_image(blur) {
+                    if rt.photo != Some((stamp, key)) {
+                        egui_glass::set_backdrop(&ctx, &rt.render, &image);
+                        rt.photo = Some((stamp, key));
+                    }
+                }
+            }
+        }
+        // Glass samples the background in every mode except video (a decoded texture the off-screen
+        // copy cannot see), exactly like Android's limitation.
+        glass::set_enabled(self.glass.is_some() && visible && surface != "video");
+
+        egui::CentralPanel::default().frame(Frame::new().fill(Color32::TRANSPARENT)).show(ui, |ui| {
             let full = ui.max_rect();
-            let mode = backdrop::mode(&s);
-            let visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) && !super::hidden();
-            let weather = weather::Weather::from_mode(mode);
-            let surface = if weather.is_some() { s.s_or("weatherWallpaper", "black") }
-                else { mode.into() };
-            if surface != "video" || !visible { self.movie = None; }
-            let active_weather = weather.filter(|_| visible && st.state == State::Connected);
-            if active_weather.is_none() { self.precipitation = None; }
+            // (background state is declared above the CentralPanel)
             if visible {
-                let painter = ui.painter();
                 if surface == "video" {
+                    let painter = ui.painter();
                     painter.rect_filled(full, 0.0, Color32::BLACK);
-                    if let Err(e) = self.paint_video(ctx, painter, full, dim) {
+                    if let Err(e) = self.paint_video(&ctx, painter, full, dim) {
                         self.movie = None;
                         self.video_failed = true;
                         if weather.is_some() { self.set("weatherWallpaper", "black".into()); }
                         else { self.set("backgroundMode", "gradient".into()); }
                         self.toast(e);
                     }
-                } else if weather.is_some() {
-                    painter.rect_filled(full, 0.0, Color32::BLACK);
-                    if surface == "photo" { backdrop::paint_photo(ctx, painter, full, &p, blur, dim); }
-                } else if mode == "space" {
-                    self.sky.paint(painter, full, st.state == State::Connected);
-                } else if backdrop::paint(ctx, painter, full, &p, (mode == "photo").then_some(blur), dim, energy) {
-                    ctx.request_repaint_after(Duration::from_millis(50));
-                }
-                if let Some(kind) = active_weather {
-                    let now = ctx.input(|i| i.time);
-                    if self.precipitation.as_ref().is_none_or(|effect| effect.kind() != kind) {
-                        self.precipitation = Some(weather::Precipitation::new(kind, now));
+                    if let Some(effect) = &self.precipitation { effect.paint(ui.painter(), full); }
+                } else if surface == "photo" {
+                    // Photo mode: a static egui_glass backdrop under the glass, legacy photo otherwise.
+                    if self.glass.is_some() {
+                        egui_glass::show_backdrop(ui, full);
+                        backdrop::vertical_gradient(ui.painter(), full, &[(0.0, alpha(Color32::BLACK, 0.15 + dim * 0.35)), (0.42, alpha(Color32::BLACK, 0.1 + dim * 0.45)), (1.0, alpha(p.bg, 0.82 + dim * 0.16))]);
+                    } else {
+                        backdrop::paint_photo(&ctx, ui.painter(), full, &p, blur, dim);
                     }
-                    if let Some(effect) = &mut self.precipitation { effect.paint(painter, full, now); }
+                    if let Some(effect) = &self.precipitation { effect.paint(ui.painter(), full); }
+                } else if self.glass.is_some() {
+                    // Animated backgrounds go through the live backdrop so glass refracts them.
+                    if let Some(rt) = self.glass.as_ref() {
+                        let (surface, mode, energy) = (surface.clone(), mode.to_string(), energy);
+                        rt.live.run(ui, p.bg, |bg_ui| self.paint_surface(bg_ui, &p, &surface, &mode, connected, energy, dim));
+                    }
+                } else {
+                    self.paint_surface(ui, &p, &surface, &mode, connected, energy, dim);
                 }
             }
             if self.in_settings { self.settings(ui); }
@@ -1773,7 +1844,7 @@ impl App {
         let screen = ctx.content_rect();
         backdrop::vertical_gradient(&ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("nav-fade"))), Rect::from_min_max(pos2(screen.left(), screen.bottom() - 150.0), screen.max), &[(0.0, Color32::TRANSPARENT), (1.0, Color32::from_black_alpha(140))]);
         let nav_w = (screen.width() - 36.0).min(560.0);
-        egui::Area::new(egui::Id::new("nav")).fixed_pos(pos2(screen.center().x - nav_w / 2.0, screen.bottom() - 66.0 - 18.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(egui::Id::new("nav")).fixed_pos(pos2(screen.center().x - nav_w / 2.0, screen.bottom() - 66.0 - 18.0)).order(egui::Order::Foreground).show(&ctx, |ui| {
             ui.set_width(nav_w);
             let tab = match self.tab { Tab::Home => 0, Tab::Servers => 1, Tab::Stats => 2 };
             let items = [(Ic::Home, crate::tr!("Главная", "Home")), (Ic::Globe, crate::tr!("Серверы", "Servers")), (Ic::Bars, crate::tr!("Статистика", "Statistics"))];
@@ -1783,10 +1854,40 @@ impl App {
                 None => {}
             }
         });
-        self.modals(ctx);
-        self.snackbar(ctx);
-        ctx.request_repaint_after(Duration::from_millis(if st.state == State::Connected { 1000 } else { 2000 }));
+        self.modals(&ctx);
+        self.snackbar(&ctx);
+        // Animated backgrounds run at the display refresh rate (vsync), with no artificial FPS cap.
+        let animated = match surface.as_str() {
+            "photo" => self.precipitation.is_some(),
+            "video" => false,
+            _ if mode == "matrix" => self.matrix.wants_frame(),
+            _ if weather.is_some() => self.precipitation.is_some() || st.state == State::Connected,
+            _ => true, // live gradient and Space always move
+        };
+        if visible && animated { ctx.request_repaint(); }
+        // Idle/status updates stay slow.
+        ctx.request_repaint_after(Duration::from_millis(if connected { 1000 } else { 2000 }));
     }
+
+    /// Paint the selected background (and precipitation) for the current mode. Pure: every
+    /// simulation was advanced before the frame, so the live-backdrop closure may run it twice.
+    fn paint_surface(&self, ui: &mut egui::Ui, p: &Palette, surface: &str, mode: &str, connected: bool, energy: f32, dim: f32) {
+        let full = ui.max_rect();
+        let painter = ui.painter();
+        if surface == "black" {
+            painter.rect_filled(full, 0.0, Color32::BLACK);
+        } else if mode == "space" {
+            self.sky.paint(painter, full);
+        } else if mode == "matrix" {
+            self.matrix.paint(painter, full, p.accent);
+        } else {
+            // Gradient (animated) — the photo and video surfaces are handled separately.
+            backdrop::paint(painter.ctx(), painter, full, p, None, dim, energy);
+        }
+        if let Some(effect) = &self.precipitation { effect.paint(painter, full); }
+        let _ = connected;
+    }
+
     /// Test hook: open a tab or a settings page.
     #[cfg(test)]
     pub fn show(&mut self, what: &str) {

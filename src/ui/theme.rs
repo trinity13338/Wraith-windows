@@ -2,7 +2,8 @@
 //! colour (presets, the colour of your photo, or the Windows accent). Segoe UI from the Windows fonts folder.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -112,6 +113,14 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
 pub fn medium() -> FontFamily { FontFamily::Name("semibold".into()) }
 pub fn icons() -> FontFamily { FontFamily::Name("icons".into()) }
 
+static CJK: AtomicBool = AtomicBool::new(false);
+static FONTS: Mutex<Option<FontDefinitions>> = Mutex::new(None);
+
+/// The last installed font definitions, for the live-backdrop twin (it must lay text out the same way).
+pub fn fonts() -> Option<FontDefinitions> { FONTS.lock().unwrap().clone() }
+/// Whether a Japanese-capable font was found (the Matrix background uses katakana when it is).
+pub fn has_cjk() -> bool { CJK.load(Ordering::Relaxed) }
+
 /// Segoe UI (+ Semibold) and Cascadia Mono from the Windows fonts folder; Segoe UI Symbol for arrows and stars.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -124,15 +133,25 @@ pub fn install_fonts(ctx: &egui::Context) {
     let sb = load("ui-semibold", &["seguisb.ttf", "segoeuib.ttf"]);
     let mono = load("mono", &["CascadiaMono.ttf", "consola.ttf"]);
     let sym = load("symbols", &["seguisym.ttf"]);
+    // Half-width katakana for the Matrix background (and Japanese names): Windows' Japanese fonts.
+    // The live backdrop shares these definitions, so its twin lays the glyphs out identically.
+    let cjk = ["msgothic.ttc", "YuGothM.ttc", "meiryo.ttc", "msmincho.ttc"].into_iter().find_map(|f| std::fs::read(dir.join(f)).ok());
+    if let Some(bytes) = cjk {
+        fonts.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(bytes)));
+    }
+    CJK.store(fonts.font_data.contains_key("cjk"), Ordering::Relaxed);
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
     if ui { prop.insert(0, "ui".into()); }
     if sym { prop.insert(if ui { 1 } else { 0 }, "symbols".into()); }
+    if fonts.font_data.contains_key("cjk") { prop.push("cjk".into()); }
     let mut semibold = vec![]; if sb { semibold.push("ui-semibold".to_string()); } if ui { semibold.push("ui".into()); }
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     fonts.families.insert(medium(), semibold);
     let icon: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.insert(icons(), icon);
     if mono { fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into()); }
+    if fonts.font_data.contains_key("cjk") { fonts.families.entry(FontFamily::Monospace).or_default().push("cjk".into()); }
+    *FONTS.lock().unwrap() = Some(fonts.clone());
     ctx.set_fonts(fonts);
 }
 

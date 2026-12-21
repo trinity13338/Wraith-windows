@@ -403,7 +403,7 @@ fn render_screens() {
             time += 0.05;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), time: Some(time), ..Default::default() };
             let started = std::time::Instant::now();
-            let output = ctx.run(input, |ctx| app.frame(ctx));
+            let output = ctx.run_ui(input, |ui| app.frame_ui(ui));
             assert!(started.elapsed() < std::time::Duration::from_secs(5), "{screen}: a frame took {:?}", started.elapsed());
             for (id, delta) in &output.textures_delta.set {
                 let egui::ImageData::Color(img) = &delta.image;

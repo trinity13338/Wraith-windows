@@ -1,5 +1,4 @@
 use egui::{Color32, Painter, Rect, Stroke, Vec2, vec2};
-use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Weather {
@@ -51,9 +50,14 @@ impl Precipitation {
 
     pub fn kind(&self) -> Weather { self.kind }
 
-    pub fn paint(&mut self, painter: &Painter, rect: Rect, now: f64) {
+    /// Advance the simulation once per frame, outside the live-backdrop closure.
+    pub fn advance(&mut self, now: f64) {
         self.elapsed += (now - self.last_time).clamp(0.0, 0.1) as f32;
         self.last_time = now;
+    }
+
+    /// Paint the current state. Pure: `advance` mutates.
+    pub fn paint(&self, painter: &Painter, rect: Rect) {
         if !rect.is_positive() { return; }
         let snow = self.kind == Weather::Snow;
         let t = self.elapsed;
@@ -83,6 +87,5 @@ impl Precipitation {
                 painter.line_segment([tip, pos], Stroke::new(0.55 + 1.05 * z, color));
             }
         }
-        painter.ctx().request_repaint_after(Duration::from_millis(if snow { 32 } else { 16 }));
     }
 }

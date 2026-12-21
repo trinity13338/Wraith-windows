@@ -1,6 +1,6 @@
 [package]
 name = "wraith"
-version = "0.13.4"
+version = "0.14.0"
 edition = "2021"
 description = "Wraith VPN client for Windows (Xray)"
 license = "GPL-3.0-or-later"
@@ -11,8 +11,10 @@ name = "Wraith"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
-egui = "0.33"
+eframe = { version = "0.35", default-features = false, features = ["wgpu", "default_fonts"] }
+egui = "0.35"
+# Real Liquid Glass surfaces: the shader samples the live app background on the GPU (wgpu).
+egui_glass = "0.1.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "2", features = ["json"] }

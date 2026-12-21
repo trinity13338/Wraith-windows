@@ -1,6 +1,5 @@
 //! Small stars at different depths. Integrate motion, so changing speed never resets their positions.
 use egui::{Color32, Painter, Rect, Stroke, Vec2, vec2};
-use std::time::Duration;
 
 struct Star {
     start: Vec2,
@@ -40,7 +39,7 @@ impl Default for Sky {
 }
 
 impl Sky {
-    fn step(&mut self, now: f64, connected: bool) {
+    pub fn step(&mut self, now: f64, connected: bool) {
         let dt = (now - self.last_time.replace(now).unwrap_or(now)).clamp(0.0, 0.1) as f32;
         if connected && !self.flying { self.direction = direction(); }
         self.flying = connected;
@@ -51,9 +50,9 @@ impl Sky {
         self.offset[1] += delta.y as f64;
     }
 
-    pub fn paint(&mut self, painter: &Painter, rect: Rect, connected: bool) {
-        let ctx = painter.ctx();
-        self.step(ctx.input(|i| i.time), connected);
+    /// Paint the current state. The simulation is advanced by `step` before the frame is drawn,
+    /// so the live-backdrop closure (which runs twice) only paints.
+    pub fn paint(&self, painter: &Painter, rect: Rect) {
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         if !rect.is_positive() { return; }
         let count = ((rect.area() / 1350.0) as usize).clamp(100, self.stars.len());
@@ -73,7 +72,6 @@ impl Sky {
             if z > 0.8 { painter.circle_filled(at, 2.4 * r, light(0.12)); }
             painter.circle_filled(at, r, light(1.0));
         }
-        ctx.request_repaint_after(Duration::from_millis(if connected || self.speed > 0.01 { 16 } else { 66 }));
     }
 }
 

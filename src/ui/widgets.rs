@@ -1,16 +1,33 @@
 //! The Android app's building blocks drawn with egui: glass surfaces, chips, setting rows, switch,
 //! pills, flag badges, the connect pill with running packets, the floating navigation, charts.
 
+use super::glass;
 use super::icons::{self, Ic};
 use super::theme::{alpha, lerp, medium, Palette};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, InnerResponse, Margin, Rect, Response, Sense, Stroke, Ui, Vec2};
 use std::sync::Arc;
 
 pub fn font(size: f32) -> FontId { FontId::new(size, FontFamily::Proportional) }
 pub fn font_m(size: f32) -> FontId { FontId::new(size, medium()) }
 
-/// Translucent dark surface with a hairline edge: readable over any photo.
+/// Translucent dark surface with a hairline edge: readable over any photo. The fallback when
+/// Liquid Glass cannot sample a backdrop (video background, headless screenshots).
 pub fn glass(p: &Palette, radius: u8) -> Frame { Frame::new().fill(p.glass).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(radius)) }
+
+/// A card: real Liquid Glass over a live backdrop, or the legacy translucent frame when glass is
+/// unavailable. The app's control theme is kept inside, so text fields and sliders look the same.
+pub fn card<R>(ui: &mut Ui, p: &Palette, radius: u8, margin: Margin, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    if glass::enabled() {
+        let saved = ui.style().clone();
+        egui_glass::Glass::new(glass::card(p, radius as f32, 0.0)).inner_margin(margin).show(ui, |ui| {
+            ui.set_style(saved);
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+    } else {
+        glass(p, radius).inner_margin(margin).show(ui, |ui| { ui.set_width(ui.available_width()); add(ui) })
+    }
+}
 
 /// One line of text, cut with an ellipsis at `max_w`.
 pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
@@ -36,8 +53,9 @@ pub fn latency_color(p: &Palette, ms: i64) -> Color32 { if ms < 0 { p.bad } else
 /// Status chip of the home screen: optional icon or live dot, then one line of text that never wraps.
 pub fn chip(ui: &mut Ui, p: &Palette, text: &str, icon: Option<Ic>, tint: Color32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
+    if glass::enabled() { glass::paint(ui, rect, &glass::tile(p, 14.0, 0.0)); }
+    else { ui.painter().rect(rect, CornerRadius::same(14), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside); }
     let painter = ui.painter();
-    painter.rect(rect, CornerRadius::same(14), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside);
     // Icon and text stay centred in the cell whatever the numbers are.
     let icon_w = if icon.is_some() { 23.0 } else { 0.0 };
     let g = line(ui, text, font_m(14.5), tint, rect.width() - 20.0 - icon_w);
@@ -54,8 +72,7 @@ pub fn section_title(ui: &mut Ui, p: &Palette, text: &str) {
 
 /// A group of rows on one glass card with hairline separators.
 pub fn group<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
-    glass(p, 26).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    card(ui, p, 26, Margin::ZERO, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui)
     }).inner
@@ -126,8 +143,15 @@ pub fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, on: bool, id: egui::Id) {
 pub fn icon_btn(ui: &mut Ui, p: &Palette, icon: Ic, tooltip: &str, size: f32, active: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let (bg, fg) = if active { (p.accent, p.on_accent) } else { (p.glass, p.text) };
+    let press = glass::press(ui.ctx(), response.id, response.is_pointer_button_down_on());
+    let gr = glass::swell(rect, press);
+    if glass::enabled() {
+        let style = if active { glass::accent_glass(p, press) } else { glass::control(p, press) };
+        glass::paint(ui, gr, &style);
+    } else {
+        ui.painter().circle(rect.center(), size / 2.0 - 0.5, bg, Stroke::new(1.0_f32, if active { Color32::TRANSPARENT } else { p.stroke }));
+    }
     let painter = ui.painter();
-    painter.circle(rect.center(), size / 2.0 - 0.5, bg, Stroke::new(1.0_f32, if active { Color32::TRANSPARENT } else { p.stroke }));
     if response.hovered() { painter.circle_filled(rect.center(), size / 2.0 - 1.0, alpha(fg, 0.08)); }
     icons::at(painter, rect.center(), size * 0.48, icon, fg);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -142,8 +166,15 @@ pub fn pill(ui: &mut Ui, p: &Palette, text: &str, icon: Option<Ic>, filled: bool
     let w = if width > 0.0 { width } else { content + 44.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(w, 50.0), Sense::click());
     let pressed = response.is_pointer_button_down_on();
-    let rect = if pressed { rect.shrink(1.5) } else { rect };
-    ui.painter().rect(rect, CornerRadius::same(25), if filled { p.accent } else { p.glass }, Stroke::new(1.0_f32, if filled { Color32::TRANSPARENT } else { p.stroke }), egui::StrokeKind::Inside);
+    let press = glass::press(ui.ctx(), response.id, pressed);
+    let gr = glass::swell(rect, press);
+    if glass::enabled() {
+        let style = if filled { glass::accent_glass(p, press) } else { glass::control(p, press) };
+        glass::paint(ui, gr, &style);
+    } else {
+        let rect = if pressed { rect.shrink(1.5) } else { rect };
+        ui.painter().rect(rect, CornerRadius::same(25), if filled { p.accent } else { p.glass }, Stroke::new(1.0_f32, if filled { Color32::TRANSPARENT } else { p.stroke }), egui::StrokeKind::Inside);
+    }
     if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(25), alpha(fg, 0.07)); }
     let mut x = rect.center().x - content / 2.0;
     if let Some(i) = icon { icons::at(ui.painter(), pos2(x + 10.0, rect.center().y), 19.0, i, fg); x += 28.0; }
@@ -155,7 +186,8 @@ pub fn pill(ui: &mut Ui, p: &Palette, text: &str, icon: Option<Ic>, filled: bool
 pub fn segmented(ui: &mut Ui, p: &Palette, values: &[&str], labels: &[&str], current: &str) -> Option<String> {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(26), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside);
+    if glass::enabled() { glass::paint(ui, rect, &glass::control(p, 0.0)); }
+    else { ui.painter().rect(rect, CornerRadius::same(26), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside); }
     let inner = rect.shrink(4.0); let each = inner.width() / values.len() as f32;
     let mut picked = None;
     for (i, v) in values.iter().enumerate() {
@@ -175,14 +207,15 @@ pub fn segmented(ui: &mut Ui, p: &Palette, values: &[&str], labels: &[&str], cur
 pub fn search_field(ui: &mut Ui, p: &Palette, value: &mut String, hint: &str) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(26), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside);
+    if glass::enabled() { glass::paint(ui, rect, &glass::control(p, 0.0)); }
+    else { ui.painter().rect(rect, CornerRadius::same(26), p.glass, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside); }
     icons::at(ui.painter(), pos2(rect.left() + 28.0, rect.center().y), 20.0, Ic::Search, p.muted);
     let clear_w = if value.is_empty() { 0.0 } else { 40.0 };
     let field = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 6.0), pos2(rect.right() - 16.0 - clear_w, rect.bottom() - 6.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
         ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT; ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE; ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE; ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
-        ui.add_sized(field.size(), egui::TextEdit::singleline(value).frame(false).font(font(16.0)).vertical_align(egui::Align::Center)
+        ui.add_sized(field.size(), egui::TextEdit::singleline(value).frame(egui::Frame::NONE).font(font(16.0)).vertical_align(egui::Align::Center)
             .hint_text(egui::RichText::new(hint).color(p.faint).font(font(16.0))).text_color(p.text));
     });
     if !value.is_empty() {
@@ -197,7 +230,12 @@ pub fn search_field(ui: &mut Ui, p: &Palette, value: &mut String, hint: &str) {
 pub fn flag_badge(ui: &Ui, p: &Palette, rect: Rect, name: &str, selected: bool, favorite: bool) {
     let size = rect.width();
     let r = CornerRadius::same((size * 0.32) as u8);
-    ui.painter().rect(rect, r, p.glass_high, Stroke::new(if selected { 2.0 } else { 1.0_f32 }, if selected { p.accent } else { p.stroke }), egui::StrokeKind::Inside);
+    if glass::enabled() {
+        glass::paint(ui, rect, &glass::tile(p, size * 0.32, 0.0));
+        if selected { ui.painter().rect_stroke(rect, r, Stroke::new(2.0_f32, p.accent), egui::StrokeKind::Inside); }
+    } else {
+        ui.painter().rect(rect, r, p.glass_high, Stroke::new(if selected { 2.0 } else { 1.0_f32 }, if selected { p.accent } else { p.stroke }), egui::StrokeKind::Inside);
+    }
     let painted = super::flags::flag_code(name).is_some_and(|code| super::flags::paint(ui.painter(), &code, rect.center(), size * 0.31, None));
     if !painted {
         let fallback = if favorite { "★".to_string() } else { badge_text(name) };
@@ -252,9 +290,19 @@ pub fn connect_button(ui: &mut Ui, p: &Palette, state: crate::core::State, rx: i
     let fill = if fill_t <= 0.0 { p.glass_high } else { lerp(p.glass_high, p.accent, fill_t) };
     let ink = lerp(p.accent, p.on_accent, ctx.animate_bool_with_time(id.with("ink"), on || busy, 0.45));
     let pressed = response.is_pointer_button_down_on();
-    let rect = if pressed { rect.shrink2(vec2(rect.width() * 0.0175, 1.4)) } else { rect };
+    let press = glass::press(ui.ctx(), response.id, pressed);
+    let rect = if glass::enabled() {
+        let tint = lerp(alpha(p.surface_high, 0.72), alpha(p.accent, 0.92), fill_t);
+        let mut style = glass::control(p, press);
+        style.tint = tint;
+        glass::paint(ui, glass::swell(rect, press), &style);
+        rect
+    } else {
+        let rect = if pressed { rect.shrink2(vec2(rect.width() * 0.0175, 1.4)) } else { rect };
+        ui.painter().rect(rect, CornerRadius::same(40), fill, Stroke::new(1.0_f32, if on || busy { Color32::TRANSPARENT } else { p.stroke }), egui::StrokeKind::Inside);
+        rect
+    };
     let painter = ui.painter_at(rect.expand(2.0));
-    painter.rect(rect, CornerRadius::same(40), fill, Stroke::new(1.0_f32, if on || busy { Color32::TRANSPARENT } else { p.stroke }), egui::StrokeKind::Inside);
     if response.hovered() && !pressed { painter.rect_filled(rect, CornerRadius::same(40), alpha(ink, 0.05)); }
 
     // Off: flat. On: a sine whose crests travel to the right; `smooth` raises it. The ends fade out.
@@ -272,46 +320,253 @@ pub fn connect_button(ui: &mut Ui, p: &Palette, state: crate::core::State, rx: i
     painter.add(egui::Shape::line(points, egui::epaint::PathStroke::new_uv(5.0_f32, move |_r, pos| {
         alpha(ink, (((pos.x - left).min(left + width - pos.x)) / fade).clamp(0.0, 1.0))
     })));
-    // 60 frames a second while it changes or connects, 30 for the steady wave: the whole window repaints.
-    if w.smooth != target || busy { ctx.request_repaint_after(std::time::Duration::from_millis(16)); } else if w.speed > 0.01 { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
+    // The wave follows the display: one frame per vsync while it is raised or moving (no FPS cap).
+    if w.smooth != target || busy || w.speed > 0.01 { ctx.request_repaint(); }
     let label = if on { crate::tr!("Отключиться", "Disconnect") } else if busy { crate::tr!("Подключение…", "Connecting…") } else { crate::tr!("Подключиться", "Connect") };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 
-/// Floating navigation: a glass pill for the main sections and a separate round settings button.
+// ------------------------------------------------------------------ GlassLens navigation
+//
+// Selection behaviour and timings follow bilalgursen/liquid-glass (MIT), as on Android:
+// 100 ms hold, 80 ms grace, +12 % width / +35 % height travel swell, 6 % travel threshold and the
+// press (16/0.6), slide (14/0.75) and drag (40/0.999) springs.
+
+const NAV_TRAVEL_W: f32 = 0.12;
+const NAV_TRAVEL_H: f32 = 0.35;
+const NAV_HOLD: f64 = 0.100;
+const NAV_TRAVEL_THRESHOLD: f32 = 0.06;
+
+#[derive(Clone, Copy, Default)]
+struct Spring { x: f32, v: f32 }
+
+impl Spring {
+    /// Damped spring in the reference engine's omega/zeta form. Returns true while still moving.
+    fn step(&mut self, target: f32, omega: f32, zeta: f32, dt: f32) -> bool {
+        let d = self.x - target;
+        if zeta > 0.9995 {
+            let b = self.v + omega * d;
+            let e = (-omega * dt).exp();
+            self.x = target + (d + b * dt) * e;
+            self.v = (self.v - omega * b * dt) * e;
+        } else {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let b = (self.v + zeta * omega * d) / wd;
+            let e = (-zeta * omega * dt).exp();
+            let (c, s) = ((wd * dt).cos(), (wd * dt).sin());
+            let x = (d * c + b * s) * e;
+            self.x = target + x;
+            self.v = e * wd * (b * c - d * s) - zeta * omega * x;
+        }
+        let scale = target.abs().max(1.0);
+        let settled = (self.x - target).abs() < 5e-4 * scale && self.v.abs() < 0.005 * scale;
+        if settled { self.x = target; self.v = 0.0; }
+        !settled
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct NavTouch {
+    down_x: f32, last_x: f32, down_index: usize, last_hover: usize,
+    opened: bool, moved: bool, hold_until: Option<f64>,
+}
+
+#[derive(Clone, Default)]
+struct NavState {
+    prepared: bool,
+    center: Spring, press: Spring, bud: Spring,
+    center_goal: f32,
+    last_selected: Option<usize>,
+    last_time: f64,
+    bar_width: f32,
+    lens_held: bool, lens_dragging: bool,
+    touch: Option<NavTouch>,
+    echo_center: f32, echo_start: f64,
+}
+
+/// Floating navigation: a glass capsule for the main sections and a separate round settings
+/// button. Every label is always visible; the selected tab rests in a dark pill. Selecting another
+/// tab, holding the selected one, or holding/dragging another tab all use the same clear lens.
 pub fn floating_nav(ui: &mut Ui, p: &Palette, items: &[(Ic, &str)], selected: usize, settings: bool) -> Option<usize> {
     let mut picked = None;
     let total = ui.available_width();
-    let pill = Rect::from_min_size(ui.cursor().min, vec2(total - 78.0, 66.0));
-    let round = Rect::from_min_size(pos2(pill.right() + 12.0, pill.top()), vec2(66.0, 66.0));
+    let height = 66.0;
+    let pill = Rect::from_min_size(ui.cursor().min, vec2(total - 78.0, height));
+    let round = Rect::from_min_size(pos2(pill.right() + 12.0, pill.top()), vec2(height, height));
     ui.allocate_rect(pill.union(round), Sense::hover());
-    ui.painter().rect(pill, CornerRadius::same(33), p.glass_high, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside);
-    let inner = pill.shrink(7.0);
-    // The active item is wider (1.6 : 1 : 1) and shows its label.
-    let weights: Vec<f32> = (0..items.len()).map(|i| { let t = ui.ctx().animate_bool_with_time(ui.id().with(("nav", i)), i == selected && !settings, 0.3); 1.0 + 0.6 * t }).collect();
-    let sum: f32 = weights.iter().sum();
-    let mut x = inner.left();
-    for (i, (icon, text)) in items.iter().enumerate() {
-        let w = inner.width() * weights[i] / sum;
-        let r = Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height())); x += w;
-        let t = (weights[i] - 1.0) / 0.6;
-        let resp = ui.interact(r, ui.id().with(("nav-item", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if t > 0.01 { ui.painter().rect_filled(r, CornerRadius::same(26), alpha(p.accent, 0.18 * t)); }
-        else if resp.hovered() { ui.painter().rect_filled(r, CornerRadius::same(26), alpha(p.text, 0.05)); }
-        let g = ui.painter().layout_no_wrap(text.to_string(), font_m(15.0), alpha(p.text, t));
-        let content = 22.0 + if t > 0.01 { 9.0 + g.size().x } else { 0.0 };
-        let cx = if content > r.width() - 12.0 { r.center().x - 11.0 } else { r.center().x - content / 2.0 + 11.0 };
-        icons::at(ui.painter(), pos2(cx, r.center().y), 22.0, *icon, lerp(p.muted, p.accent, t));
-        if t > 0.01 && content <= r.width() - 12.0 { ui.painter().galley(pos2(cx + 20.0, r.center().y - g.size().y / 2.0), g, p.text); }
-        if resp.clicked() { picked = Some(i); }
+    let bar_resp = ui.interact(pill, ui.id().with("nav-bar"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let id = ui.id().with("nav-state");
+    let ctx = ui.ctx().clone();
+    let now = ctx.input(|i| i.time);
+    let n = items.len().max(1);
+    let slot = pill.width() / n as f32;
+    let gap = 6.0;
+    let pill_w = (slot - gap * 2.0).max(0.0);
+    let pill_h = (height - gap * 2.0).max(0.0);
+    let sel = selected.min(n - 1);
+    let sel_center = sel as f32 * slot + slot / 2.0;
+    let center_of = |i: usize| i as f32 * slot + slot / 2.0;
+    let index_at = |local_x: f32| ((local_x / slot.max(1.0)).floor() as i32).clamp(0, n as i32 - 1) as usize;
+    let clamp_x = |x: f32| x.clamp(slot / 2.0, (n as f32 - 0.5) * slot);
+
+    let mut state: NavState = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let dt = if state.last_time == 0.0 { 0.0 } else { ((now - state.last_time) as f32).clamp(0.0, 0.05) };
+    state.last_time = now;
+    if !state.prepared || (state.bar_width - pill.width()).abs() > 0.5 {
+        state.center = Spring { x: sel_center, v: 0.0 };
+        state.press = Spring::default(); state.bud = Spring { x: 1.0, v: 0.0 };
+        state.center_goal = sel_center; state.bar_width = pill.width();
+        state.prepared = true; state.lens_held = false; state.lens_dragging = false; state.touch = None;
     }
-    let resp = ui.interact(round, ui.id().with("nav-settings"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("Настройки", "Settings"));
-    ui.painter().circle(round.center(), 33.0, if settings { p.accent } else { p.glass_high }, Stroke::new(1.0_f32, p.stroke));
-    if resp.hovered() && !settings { ui.painter().circle_filled(round.center(), 32.0, alpha(p.text, 0.05)); }
+    if state.last_selected != Some(sel) {
+        if !state.lens_held && !state.lens_dragging { state.center_goal = sel_center; }
+        state.last_selected = Some(sel);
+    }
+
+    // ---- pointer handling: press the selected tab to open at once, hold another 100 ms or drag
+    // more than 4 dp to grow the lens under the pointer; drag follows; release selects.
+    let down = bar_resp.is_pointer_button_down_on();
+    let pointer = ctx.input(|i| i.pointer.interact_pos()).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+    let local = pointer.map(|p| p.x - pill.left());
+    if down {
+        let x = local.unwrap_or(pill.center().x - pill.left());
+        if state.touch.is_none() {
+            let index = index_at(x);
+            let opened = index == sel;
+            state.touch = Some(NavTouch { down_x: x, last_x: x, down_index: index, last_hover: index, opened, moved: false, hold_until: if opened { None } else { Some(now + NAV_HOLD) } });
+            if opened { state.lens_held = true; state.lens_dragging = false; state.center_goal = center_of(index); }
+        }
+        let touch = state.touch.as_mut().unwrap();
+        let ax = clamp_x(x);
+        // HOLD elapsed on another option: glass grows out of the press.
+        if !touch.opened && touch.hold_until.is_some_and(|deadline| now >= deadline) {
+            state.center = Spring { x: ax, v: 0.0 }; state.center_goal = ax;
+            state.press = Spring { x: 1.0, v: 0.0 }; state.bud = Spring { x: 0.0, v: 0.0 };
+            state.lens_held = true; state.lens_dragging = false;
+            touch.opened = true; touch.hold_until = None; touch.last_hover = index_at(ax);
+            state.echo_center = center_of(sel); state.echo_start = now;
+        }
+        // DRAG past 4 dp opens the lens too.
+        if !touch.moved && (x - touch.down_x).abs() > 4.0 {
+            touch.moved = true;
+            if !touch.opened {
+                state.center = Spring { x: ax, v: 0.0 }; state.center_goal = ax;
+                state.press = Spring { x: 1.0, v: 0.0 }; state.bud = Spring { x: 0.0, v: 0.0 };
+                state.lens_held = true; touch.opened = true;
+                state.echo_center = center_of(sel); state.echo_start = now;
+            }
+            state.lens_dragging = true; touch.hold_until = None;
+        }
+        if touch.opened {
+            if touch.moved {
+                state.center_goal = ax;
+                let hover = index_at(ax);
+                if hover != touch.last_hover { touch.last_hover = hover; }
+            }
+            touch.last_x = x;
+        }
+    } else if let Some(touch) = state.touch.take() {
+        let x = local.unwrap_or(touch.last_x);
+        let hover = index_at(clamp_x(x));
+        if touch.opened {
+            state.lens_held = false; state.lens_dragging = false;
+            state.center_goal = center_of(hover);
+            if hover != sel { picked = Some(hover); }
+        } else if touch.down_index != sel && (x - touch.down_x).abs() <= 4.0 && touch.hold_until.is_none_or(|d| now < d) {
+            // A quick tap (before the hold): select at once, the lens slides over.
+            state.center_goal = center_of(touch.down_index);
+            picked = Some(touch.down_index);
+        } else { state.center_goal = center_of(sel); }
+    }
+    // egui-reported click for presses that begin and end between two frames.
+    if picked.is_none() && bar_resp.clicked() {
+        if let Some(pos) = bar_resp.interact_pointer_pos() {
+            let index = index_at((pos.x - pill.left()).clamp(0.0, slot * n as f32));
+            if index != sel { state.center_goal = center_of(index); picked = Some(index); }
+        }
+    }
+
+    // ---- springs: press 16/0.6, slide 14/0.75, drag 40/0.999. Only while moving.
+    let dragging = state.lens_dragging;
+    let center_moving = state.center.step(state.center_goal, if dragging { 40.0 } else { 14.0 }, if dragging { 0.999 } else { 0.75 }, dt);
+    let traveling = !dragging && (state.center.x - state.center_goal).abs() > slot * NAV_TRAVEL_THRESHOLD;
+    let open_target = if state.lens_held || traveling { 1.0 } else { 0.0 };
+    let press_moving = state.press.step(open_target, 16.0, 0.6, dt);
+    let bud_moving = state.bud.step(1.0, 16.0, 0.6, dt);
+
+    let press_clear = state.press.x.clamp(0.0, 1.0);
+    let press_swell = state.press.x.clamp(0.0, 1.15);
+    let bud_scale = state.bud.x.clamp(0.0, 1.15);
+    let lens_index = index_at(state.center.x);
+    let lens_shown = state.lens_held || traveling || state.press.x > 0.5;
+    let active_index = if lens_shown { Some(lens_index) } else if settings { None } else { Some(sel) };
+    let bubble_target = if settings && !state.lens_held && state.press.x < 0.01 { 0.0 } else { 1.0 };
+    let bubble = ctx.animate_value_with_time(ui.id().with("nav-bubble"), bubble_target, 0.16);
+    let echo = ((now - state.echo_start) / 0.14).clamp(0.0, 1.0);
+    if echo < 1.0 { ctx.request_repaint(); }
+
+    // ---- paint: the bar, the echo of the old highlight, the lens, then icons and labels on top.
+    if glass::enabled() { glass::paint(ui, pill, &glass::control(p, 0.0)); }
+    else { ui.painter().rect(pill, CornerRadius::same(33), p.glass_high, Stroke::new(1.0_f32, p.stroke), egui::StrokeKind::Inside); }
+    if echo < 1.0 && pill_w > 0.0 {
+        let r = Rect::from_center_size(pos2(pill.left() + state.echo_center, pill.center().y), vec2(pill_w, pill_h));
+        ui.painter().rect(r, CornerRadius::same(27), alpha(p.bg, 0.62 * (1.0 - echo) as f32), Stroke::new(1.0_f32, alpha(p.text, 0.12 * (1.0 - echo) as f32)), egui::StrokeKind::Inside);
+    }
+    if state.prepared && pill_w > 0.0 && pill_h > 0.0 && bubble > 0.001 {
+        let w = pill_w * (1.0 + NAV_TRAVEL_W * press_swell) * bud_scale;
+        let h = pill_h * (1.0 + NAV_TRAVEL_H * press_swell) * bud_scale;
+        let lens = Rect::from_center_size(pos2(pill.left() + state.center.x, pill.center().y), vec2(w, h));
+        if glass::enabled() {
+            let tint_alpha = ((0.90 - 0.72 * press_clear) * bubble).clamp(0.0, 1.0);
+            let mut style = glass::control(p, 0.0);
+            style.corner_radius = f32::INFINITY;
+            style.tint = alpha(lerp(p.bg, p.surface_high, press_clear), tint_alpha);
+            style.blur = 5.0; style.refraction = 16.0; style.edge_width = 16.0; style.chromatic = 0.9;
+            style.specular = 0.35 + 0.80 * press_clear; style.border = 0.35 + 0.25 * press_clear;
+            style.shadow = 0.10; style.shadow_radius = 14.0; style.shadow_offset = 3.0;
+            glass::paint(ui, lens, &style);
+        } else {
+            let fill = alpha(lerp(p.bg, p.surface_high, press_clear), (0.90 - 0.72 * press_clear) * bubble);
+            ui.painter().rect(lens, CornerRadius::same(27), fill, Stroke::new(1.0_f32, alpha(p.text, 0.16 + 0.35 * press_clear)), egui::StrokeKind::Inside);
+        }
+    }
+    for (i, (icon, text)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(pill.left() + i as f32 * slot, pill.top()), vec2(slot, pill.height()));
+        let active = active_index == Some(i);
+        let t = ctx.animate_value_with_time(ui.id().with(("nav-active", i)), if active { 1.0 } else { 0.0 }, 0.15);
+        let icon_color = lerp(p.muted, p.accent, t);
+        let label_color = lerp(p.muted, p.text, t);
+        let g = line(ui, text, font_m(11.5), label_color, slot - 6.0);
+        let total_h = 21.0 + 3.0 + g.size().y;
+        let top = r.center().y - total_h / 2.0;
+        icons::at(ui.painter(), pos2(r.center().x, top + 10.5), 21.0, *icon, icon_color);
+        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, top + 24.0), g, label_color);
+        if i == sel && !settings {
+            // Logical semantics: selecting a tab and opening Settings are handled by the capsule.
+            let _ = r;
+        }
+    }
+
+    // ---- the separate settings circle
+    let settings_resp = ui.interact(round, ui.id().with("nav-settings"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("Настройки", "Settings"));
+    let sp = glass::press(&ctx, settings_resp.id, settings_resp.is_pointer_button_down_on());
+    let sr = Rect::from_center_size(round.center(), round.size() * (1.0 + 0.04 * sp));
+    if glass::enabled() {
+        let style = if settings { glass::accent_glass(p, sp) } else { glass::control(p, sp) };
+        glass::paint(ui, sr, &style);
+    } else {
+        ui.painter().circle(round.center(), 33.0, if settings { p.accent } else { p.glass_high }, Stroke::new(1.0_f32, p.stroke));
+        if settings_resp.hovered() && !settings { ui.painter().circle_filled(round.center(), 32.0, alpha(p.text, 0.05)); }
+    }
     icons::at(ui.painter(), round.center(), 24.0, Ic::Settings, if settings { p.on_accent } else { p.muted });
-    if resp.clicked() { picked = Some(usize::MAX); }
+    if settings_resp.clicked() { picked = Some(usize::MAX); }
+
+    if center_moving || press_moving || bud_moving || down || state.lens_held || state.lens_dragging {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, state));
     picked
 }
 

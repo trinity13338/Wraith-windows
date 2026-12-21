@@ -2,6 +2,8 @@
 
 pub mod app;
 pub mod backdrop;
+pub mod glass;
+mod matrix;
 mod space;
 mod video;
 mod weather;

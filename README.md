@@ -11,7 +11,19 @@ Native Windows VPN client in Rust (egui) for VLESS / VMess / Trojan / Shadowsock
 <img src="docs/screens/settings.png" width="240">
 </p>
 
-Для видеофона нужен FFmpeg. Wraith ищет `ffmpeg.exe` рядом с приложением и в PATH. Выберите **Настройки → Фон, цвета и приветствие → Видео**. В том же меню можно включить «Космос».
+## Wraith 0.14.0 — большое обновление / big update
+
+This is a major release:
+
+- **Liquid Glass throughout.** Cards, chips, buttons, the connect control, the bottom navigation, settings groups and the Servers and Stats screens sample the live app background through the GPU (`egui_glass` on wgpu). Photo backgrounds are sampled as a static backdrop; video backgrounds keep the legacy translucent surface, because the decoded video texture cannot be copied into the off-screen glass pass (the same limitation as on Android).
+- **Interactive press glass.** Pressable glass controls clear their tint and dark face while held, brighten the rim and glow, and swell with a spring; release springs back.
+- **GlassLens bottom navigation.** Every tab has an icon and label, the selected tab rests on a dark pill, and quick taps send a clear glass lens across the bar (swelling 12% wider and 35% taller while travelling). Holding the selected tab opens the lens in place; holding another for 100 ms or dragging opens clear glass under the pointer, which follows a drag and selects the tab under it on release. The reference 16/0.6 press, 14/0.75 slide and 40/0.999 drag springs and the 6% travel threshold are used.
+- **Native refresh-rate animations up to 120 Hz.** Liquid Glass, Matrix, Space, precipitation and spring loops run on egui's frame clock with no artificial FPS cap; eframe's wgpu vsync follows the display refresh rate.
+- **Matrix.** Black falling glyph columns in the chosen accent colour; the screen stays empty until a connection starts the stream. Every trail leaves the bottom before its column wraps.
+
+Details: [Liquid Glass](docs/liquid-glass.md).
+
+Для видеофона нужен FFmpeg. Wraith ищет `ffmpeg.exe` рядом с приложением и в PATH. Выберите **Настройки → Фон, цвета и приветствие → Видео**. В том же меню можно включить «Космос» и «Matrix».
 
 ## Download
 
@@ -25,8 +37,9 @@ Get the latest [release](https://github.com/trinity13338/Wraith-windows/releases
 
 ## Features
 
-- **The Android app's interface (0.13).**
-  - In **Settings → Background, colours and greeting**, choose a live gradient, Space, a photo or a video. The stars in Space drift slowly on black and accelerate in a new direction on each connection.
+- **The Android app's interface (0.14).**
+  - In **Settings → Background, colours and greeting**, choose a live gradient, Space, Matrix, a photo or a video. The stars in Space drift slowly on black and accelerate in a new direction on each connection. Matrix draws falling glyphs in the accent colour on black and stays empty until a connection starts the stream.
+  - **Liquid Glass** surfaces sample the live background through the GPU; pressable controls clear their tint, brighten their rim and swell while held. The bottom navigation follows the GlassLens interaction model from `bilalgursen/liquid-glass`.
   - For video backgrounds, install FFmpeg so `ffmpeg.exe` is on PATH or place it next to Wraith. Choose an MP4, M4V, MOV, WebM, MKV or AVI file. Wraith saves a local copy and loops it silently at 24 fps. Adjust the dimming in the same menu. Switching backgrounds keeps your saved photo and clip.
   - Accent colours: presets, the colour of your photo, or the Windows accent colour.
   - A greeting, live stats in a fixed grid (time, exit IP, delay through the tunnel, speed), a connect button with packets running through it at the speed of the traffic, and a floating tab bar: Home, Servers, Statistics, Settings.
@@ -51,7 +64,7 @@ Get the latest [release](https://github.com/trinity13338/Wraith-windows/releases
 
 ## Building
 
-You need Rust stable with the MSVC toolchain (Windows 10/11).
+You need Rust stable with the MSVC toolchain (Windows 10/11) and a DirectX 12- or Vulkan-capable graphics driver (Wraith renders with wgpu).
 
 ```sh
 cargo build --release
