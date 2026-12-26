@@ -1,0 +1,13 @@
+[package]
+name = "egui_glass"
+version = "0.1.5+wraith.1"
+edition = "2021"
+description = "Liquid Glass surfaces for egui on wgpu, changed for Wraith"
+license = "MIT"
+publish = false
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+egui = { version = "0.35", default-features = false }
+egui-wgpu = { version = "0.35", default-features = false }
+wgpu = { version = "29", default-features = false }

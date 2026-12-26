@@ -51,7 +51,7 @@ impl Sky {
     }
 
     /// Paint the current state. The simulation is advanced by `step` before the frame is drawn,
-    /// so the live-backdrop closure (which runs twice) only paints.
+    /// so `paint` only paints.
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         if !rect.is_positive() { return; }

@@ -462,3 +462,132 @@ fn no_pool_counts_and_a_home_phrase() {
         "a multi-server document reads like one server, without a pool count: {summary}");
     assert!(!crate::ui::app::greeting().is_empty());
 }
+
+/// `WRAITH_SHOTS=dir cargo test --release -- --ignored --test-threads=1 render_glass`: draws real frames
+/// with the glass on the GPU, without a window, and writes PNGs. `WRAITH_SCENES` picks scenes:
+/// `<background>:<screen>[:<gesture>]`, the gesture being `press`, `drag` (slow), `fling` or `edge`.
+#[test]
+#[ignore]
+fn render_glass() {
+    use eframe::egui_wgpu::{self, wgpu};
+    use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect};
+    let Ok(out) = std::env::var("WRAITH_SHOTS") else { return };
+    let home = std::path::Path::new(&out).join("home-gpu");
+    let _ = std::fs::remove_dir_all(&home); std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("WRAITH_HOME", &home);
+    crate::store::init();
+    crate::demo();
+    if let Ok(accent) = std::env::var("WRAITH_SHOT_ACCENT") { crate::store::update(|s| s.set("accent", accent.into())); }
+    if let Some(photo) = std::env::var_os("WRAITH_TEST_PHOTO") { crate::ui::backdrop::set_photo(std::path::Path::new(&photo)).unwrap(); }
+
+    let instance = wgpu::Instance::default();
+    let adapter = pollster_block(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("a GPU adapter");
+    eprintln!("adapter: {:?}", adapter.get_info().name);
+    let (device, queue) = pollster_block(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let render = egui_wgpu::RenderState {
+        adapter, available_adapters: vec![], device: device.clone(), queue: queue.clone(), target_format: format,
+        renderer: std::sync::Arc::new(egui::mutex::RwLock::new(egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default()))),
+        surface_config: egui_wgpu::SurfaceConfig::LOW_LATENCY,
+    };
+    let (w, h) = (640u32, 860u32);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let ctx = egui::Context::default();
+    let mut app = crate::ui::app::App::with_glass(&ctx, crate::ui::glass::Runtime::new(render.clone()));
+    let mut time = 0.0;
+    let scenes = std::env::var("WRAITH_SCENES").unwrap_or_else(|_| "gradient:home,matrix:home,matrix:servers,rain:home,gradient:servers,gradient:settings,gradient:import,matrix:servers:press,matrix:servers:drag,matrix:servers:fling,matrix:servers:edge".into());
+    for scene in scenes.split(',') {
+        let mut parts = scene.split(':');
+        let (background, screen, gesture) = (parts.next().unwrap(), parts.next().unwrap_or("home"), parts.next().unwrap_or(""));
+        crate::store::update(|s| s.set("backgroundMode", background.into()));
+        crate::core::set_test_status(crate::core::State::Connected, "Germany", 2_400_000, 180_000);
+        app.show(screen);
+        // The navigation: 640 wide, tabs from x = 18+22; the bar's middle is 51 above the bottom.
+        let y = h as f32 - 51.0;
+        let mut spent = std::time::Duration::ZERO;
+        let frames = 150;
+        for frame in 0..frames {
+            time += 1.0 / 60.0;
+            let mut events = vec![];
+            let press = |at: Pos2, pressed: bool| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            let start = pos2(290.0, y);
+            let from_end = frames - 1 - frame;
+            let at = match (gesture, from_end) {
+                ("", _) => None,
+                (_, n) if n > 40 => None,
+                ("press", _) => Some(start),
+                ("drag", n) => Some(pos2(290.0 + (40 - n) as f32 * 1.6, y)),
+                ("fling", n) => Some(pos2(120.0 + (40 - n.max(20)) as f32 * 0.5 + (20 - n.min(20)) as f32 * 14.0, y)),
+                (_, n) => Some(pos2(290.0 + (40 - n) as f32 * 9.0, y - (40 - n) as f32 * 4.0)),
+            };
+            if let Some(at) = at {
+                events.push(Event::PointerMoved(at));
+                if from_end == 40 { events.push(press(at, true)); }
+            }
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))), time: Some(time), events, ..Default::default() };
+            let output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            let started = std::time::Instant::now();
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: output.pixels_per_point };
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut renderer = render.renderer.write();
+            for (id, delta) in &output.textures_delta.set { renderer.update_texture(&device, &queue, *id, delta); }
+            let commands = renderer.update_buffers(&device, &queue, &mut encoder, &primitives, &descriptor);
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                    ..Default::default()
+                }).forget_lifetime();
+                renderer.render(&mut pass, &primitives, &descriptor);
+            }
+            queue.submit(commands.into_iter().chain([encoder.finish()]));
+            for id in &output.textures_delta.free { renderer.free_texture(id); }
+            drop(renderer);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            spent += started.elapsed();
+        }
+        // Let go of the pointer so that the next scene starts from rest.
+        let release = egui::RawInput { time: Some(time), events: vec![Event::PointerButton { pos: pos2(290.0, y), button: PointerButton::Primary, pressed: false, modifiers: Default::default() }, Event::PointerGone], ..Default::default() };
+        let row = (w * 4).next_multiple_of(256);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } }, target.size());
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range().to_vec();
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h { pixels.extend_from_slice(&data[(y * row) as usize..(y * row + w * 4) as usize]); }
+        for a in pixels.iter_mut().skip(3).step_by(4) { *a = 255; }
+        let name = std::path::Path::new(&out).join(format!("glass-{}.png", scene.replace(':', "-")));
+        let mut encoder = png::Encoder::new(std::fs::File::create(name).unwrap(), w, h);
+        encoder.set_color(png::ColorType::Rgba); encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        eprintln!("{scene}: {:.2} ms a frame", spent.as_secs_f64() * 1000.0 / frames as f64);
+        let _ = ctx.run_ui(release, |ui| app.frame_ui(ui));
+    }
+}
+
+/// Runs a future that finishes on its own thread or at once; enough for wgpu on the desktop.
+fn pollster_block<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) { return value; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn nav_lens_stretches_with_speed_up_to_a_limit() {
+    use crate::ui::widgets::{nav_rubber, nav_stretch};
+    assert_eq!(nav_stretch(0.0), 0.0);
+    assert!(nav_stretch(200.0) < nav_stretch(900.0) && nav_stretch(900.0) == nav_stretch(-900.0));
+    assert!(nav_stretch(1.0e9) <= 1.0);
+    assert_eq!(nav_rubber(50.0, 10.0, 90.0), 50.0);
+    assert!(nav_rubber(1.0e9, 10.0, 90.0) <= 102.0 && nav_rubber(-1.0e9, 10.0, 90.0) >= -2.0);
+}

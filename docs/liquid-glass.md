@@ -1,60 +1,31 @@
 # Liquid Glass on desktop
 
-Wraith 0.14.0 brings the Android release's Liquid Glass to the Linux and Windows builds. This page
-describes how the desktop implementation works and where it deliberately differs from the phone.
+Reworked in Wraith 0.15.3 to match Wraith for Android 0.15. The materials are in `src/ui/glass.rs`, the navigation is in `src/ui/widgets.rs`, and the renderer is in `vendor/egui_glass`, a changed copy of [egui_glass](https://github.com/heonny/egui-glass) (MIT). eframe runs on wgpu.
 
-## Real backdrop, not a synthetic gradient
+## What the glass sees
 
-The glass surfaces are painted by [`egui_glass`](https://github.com/heonny/egui-glass) on eframe's
-**wgpu** renderer. It takes a copy of the app background, blurs it, bends it with a lens near the
-edge (Snell-style refraction and a little chromatic dispersion), and adds a tint, specular rim and
-shadow. The application's cards, chips, buttons, connect control, navigation and settings groups all
-use the same dark material derived from Wraith's palette.
+egui paints in one pass, so a shader cannot read the pixels behind a widget. `egui_glass::capture` takes the shapes that are already on given layers, and draws them into a texture just before the frame itself. There are three such pictures:
 
-The background goes through a `LiveBackdrop`: the active background (gradient, Space, Matrix, rain or
-snow) is laid out in a second, off-screen egui pass and rendered to a texture before the glass pass.
-The live simulation is advanced once per frame, outside the backdrop closure, so the copy cannot
-double-step it. The headless screenshot tests have no wgpu render state and therefore use Wraith's
-old translucent tint and rim; the installer does the same.
+| Source | Content | Used by |
+| --- | --- | --- |
+| `Wallpaper` | the background | cards, server rows, buttons, search |
+| `Page` | the background and the current page | navigation, dialogs, messages |
+| `Bar` | the page and the navigation with its icons | the moving lens |
 
-Photo backgrounds are uploaded as a static backdrop instead of a live one. Video backgrounds keep
-the old translucent surface, because the decoded video texture is not available to the off-screen
-pass. Android has the same limitation.
+Everything egui draws can be refracted: text, photos, video frames and other glass. `Page` is limited to the area around the navigation unless a dialog or a message is open, and `Bar` is drawn only while the lens is visible.
 
-## Press glass
+## The lens
 
-Every pressable glass surface animates its press amount with a damped spring. While held, the tint
-alpha drops (the face gets clearer), the specular rim and border brighten, the surface gains a
-little light and it swells slightly. Releasing springs back to rest. Static cards stay static.
+The glass is a clear slab with a convex squircle rim. A ray that comes straight down is bent by the rim according to Snell's law (n = 1.5168) and meets the picture further inward. Fresnel's equations take light away where the surface turns steep, so the shift fades out at the very outline and there is no seam. The derivation is [PHYSICS.md](https://github.com/sohumsuthar/liquid-glass/blob/main/PHYSICS.md) of sohumsuthar/liquid-glass.
 
-## GlassLens navigation
+In corners all normals point at one centre. The normal uses a radius of at least the rim's width, and the shift stays below half of that radius, so the picture never collapses there.
 
-The bottom bar has icon and label for every tab, with the selected one resting on a dark pill. A
-quick tap sends a clear lens to the new tab while it swells 12% in width and 35% in height, then
-settles into the dark pill. Pressing the selected tab opens the clear lens in place immediately.
-Pressing another tab and holding for 100 ms, or dragging more than 4 dp, grows clear glass under the
-pointer; it follows a drag and selects the tab under the pointer on release. The implementation uses
-the reference 16/0.6 press, 14/0.75 slide and 40/0.999 drag springs, the 6% travel threshold and the
-80 ms tap grace from GlassLens by Bilal Abdullah Gürşen (MIT).
+Each colour has its own refractive index. Over a moving background (Matrix, rain, snow, stars) the picture is read for seven colours of the spectrum, with the weights of Kyant0/AndroidLiquidGlass, and the spread is exaggerated so that it can be seen. With rain or snow over a photo, the photo is split as well. The navigation lens always has a prism.
 
-## Refresh rate
+## Navigation
 
-There is no artificial 16/33/50 ms animation cap. Animated backgrounds, Matrix, precipitation, the
-connect wave and the spring loops request the next frame each vsync, so the frame rate is the
-display's refreshed rate (up to 120 Hz on a 120 Hz display). eframe's wgpu surface uses vsync.
-Idle status checks still repaint at their slower intervals.
+The gestures follow GlassLens from [bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass): a click sends the lens to the new tab; holding a tab for 100 ms or dragging more than 4 points opens it under the pointer; release selects the tab below it. Springs (omega / zeta): press 16/0.6, slide 14/0.75, drag 40/0.999, stretch 24/0.5. A moving lens gets up to 45% longer and 26% flatter (`nav_stretch`), and is pulled at most 12 points past the first or last tab (`nav_rubber`).
 
-## Matrix
+## Checking it without a window
 
-Matrix draws full-width katakana, digits and capitals on black, using the configured accent colour
-and a bright head for each trail. It stays invisible until a connection starts. A column's cycle
-spans the screen plus its trail on both sides, so the whole trail leaves through the bottom before
-the column wraps. Glyph layout comes from egui's font cache; a Japanese-capable system font is used
-when available, with an ASCII fallback.
-
-## Attribution
-
-- `egui_glass` by heonny — MIT License (https://github.com/heonny/egui-glass).
-- GlassLens interaction model by Bilal Abdullah Gürşen — MIT License
-  (https://github.com/bilalgursen/liquid-glass).
-- Wraith's icons, fonts and flag assets are described in `THIRD_PARTY_NOTICES.md`.
+`WRAITH_SHOTS=dir cargo test --release -- --ignored --test-threads=1 render_glass` renders real frames on the GPU and writes PNGs. `WRAITH_SCENES` picks backgrounds, pages and gestures, for example `matrix:servers:fling`. On a machine without a GPU, Mesa's lavapipe works too.

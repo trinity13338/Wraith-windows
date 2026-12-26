@@ -213,8 +213,7 @@ fn rate(v: i64) -> String { crate::trf!("{}/с", "{}/s", util::bytes(v)) }
 impl App {
     pub fn new(cc: &eframe::CreationContext, start_hidden: bool, connect: bool) -> Self {
         theme::install_fonts(&cc.egui_ctx);
-        let fonts = theme::fonts().unwrap_or_default();
-        let runtime = glass::init(cc, fonts);
+        let runtime = glass::init(cc);
         let mut app = Self::build(&cc.egui_ctx, start_hidden, runtime);
         // The tray lives with the window's event loop; its menu works while the window is hidden.
         app._tray = super::tray::create();
@@ -222,6 +221,9 @@ impl App {
         app
     }
     pub fn with_context(ctx: &egui::Context, start_hidden: bool) -> Self { Self::build(ctx, start_hidden, None) }
+    /// The same with glass, for the GPU screenshot test.
+    #[cfg(test)]
+    pub fn with_glass(ctx: &egui::Context, runtime: glass::Runtime) -> Self { Self::build(ctx, false, Some(runtime)) }
     fn build(ctx: &egui::Context, start_hidden: bool, runtime: Option<glass::Runtime>) -> Self {
         theme::install_fonts(ctx);
         let pal = current_palette();
@@ -785,7 +787,7 @@ impl App {
         } else if !s.support_url.is_empty() && !message.is_empty() { button = Some((crate::tr!("Поддержка", "Support").into(), s.support_url.clone())); }
         if !message.is_empty() && message != "0" {
             ui.add_space(8.0);
-            Frame::new().fill(alpha(color, 0.14)).stroke(Stroke::new(1.0_f32, alpha(color, 0.3))).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(14)).show(ui, |ui| {
+            w::tinted(ui, &p, color, 18, Margin::same(14), |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover()); icons::paint(ui.painter(), ir, Ic::Bell, color);
@@ -811,9 +813,8 @@ impl App {
         let t = ui.ctx().animate_bool_with_time(response.id.with("sel"), selected, 0.2);
         let press = glass::press(ui.ctx(), response.id, response.is_pointer_button_down_on());
         if glass::enabled() {
-            let mut style = glass::control(&p, press);
-            style.corner_radius = 22.0;
-            style.tint = alpha(theme::lerp(p.surface_high, p.accent, t * 0.55), 0.72 * (1.0 - 0.55 * press.clamp(0.0, 1.0)));
+            let mut style = glass::card(&p, 22.0, press);
+            style.tint = alpha(theme::lerp(p.glass_tint, p.accent, t), (0.10 + 0.20 * t) * (1.0 - 0.35 * press));
             glass::paint(ui, glass::swell(rect, press), &style);
         } else {
             let fill = theme::lerp(p.glass, p.accent_soft, t);
@@ -969,7 +970,7 @@ impl App {
         let rules = store::get().rules.len();
         self.column(ui, "settings", 680.0, |app, ui| {
             ui.label(RichText::new(crate::tr!("Настройки", "Settings")).font(font(30.0)).color(p.text));
-            ui.label(RichText::new(format!("Wraith {} · Xray — {}", env!("CARGO_PKG_VERSION"), crate::tr!("большое обновление", "big update"))).font(font(12.5)).color(p.muted));
+            ui.label(RichText::new(concat!("Wraith ", env!("CARGO_PKG_VERSION"), " · Xray")).font(font(12.5)).color(p.muted));
             w::section_title(ui, &p, crate::tr!("Подключение", "Connection"));
             w::group(ui, &p, |ui| {
                 if w::setting_row(ui, &p, crate::tr!("Маршрутизация", "Routing"), &crate::trf!("Своих правил: {rules}", "Custom rules: {rules}"), Some(Ic::Route), false, Trailing::Chevron, true).clicked() { app.pages.push(Page::Routing); }
@@ -1596,7 +1597,7 @@ impl App {
             }
             };
             if glass::enabled() {
-                egui_glass::Glass::new(glass::card(&p, 28.0, 0.0)).inner_margin(Margin::same(24)).show(ui, |ui| { ui.set_style(saved); draw(ui); });
+                glass::above_page(|| egui_glass::Glass::new(glass::sheet(&p, 28.0)).inner_margin(Margin::same(24)).show(ui, |ui| { ui.set_style(saved); draw(ui); }));
             } else { draw(ui); }
         });
         if response.should_close() && !matches!(modal, Modal::Update { .. }) { keep = false; }
@@ -1624,7 +1625,7 @@ impl App {
             };
             if glass::enabled() {
                 let saved = ui.style().clone();
-                egui_glass::Glass::new(glass::control(&p, 0.0)).inner_margin(Margin::symmetric(18, 13)).show(ui, |ui| { ui.set_style(saved); add(ui); });
+                egui_glass::Glass::new(glass::sheet(&p, 20.0)).inner_margin(Margin::symmetric(18, 13)).show(ui, |ui| { ui.set_style(saved); add(ui); });
             } else {
                 Frame::new().fill(p.surface_highest).stroke(Stroke::new(1.0_f32, p.stroke)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::symmetric(18, 13)).shadow(ctx.style_of(egui::Theme::Dark).visuals.popup_shadow).show(ui, add);
             }
@@ -1771,7 +1772,7 @@ impl App {
         if active_weather.is_none() { self.precipitation = None; }
         let now = ctx.input(|i| i.time);
         let connected = st.state == State::Connected;
-        // Advance every simulation once, before any painting: the live-backdrop closure runs twice.
+        // Advance every simulation once, before any painting.
         if visible {
             if mode == "space" { self.sky.step(now, connected); }
             if let Some(kind) = active_weather {
@@ -1786,21 +1787,12 @@ impl App {
                 self.matrix_last = now;
             }
         }
-        // Hand the real photo to egui_glass as a static backdrop (its off-screen copy cannot see
-        // ordinary textures). Only re-upload when the photo or the blur amount changes.
-        if visible && surface == "photo" {
-            if let Some(rt) = self.glass.as_mut() {
-                if let Some((image, stamp, key)) = backdrop::photo_image(blur) {
-                    if rt.photo != Some((stamp, key)) {
-                        egui_glass::set_backdrop(&ctx, &rt.render, &image);
-                        rt.photo = Some((stamp, key));
-                    }
-                }
-            }
-        }
-        // Glass samples the background in every mode except video (a decoded texture the off-screen
-        // copy cannot see), exactly like Android's limitation.
-        glass::set_enabled(self.glass.is_some() && visible && surface != "video");
+        // Glass refracts whatever is on screen, a video included. Only things that move get a prism.
+        glass::set_enabled(self.glass.is_some() && visible);
+        glass::set_moving(mode == "space" || (mode == "matrix" && connected) || active_weather.is_some());
+        // Lists and settings put headings straight on the background: calm it down there.
+        let veil = ctx.animate_bool_with_time(egui::Id::new("veil"), self.in_settings || self.tab != Tab::Home, 0.26);
+        let mut page = egui::LayerId::background();
 
         egui::CentralPanel::default().frame(Frame::new().fill(Color32::TRANSPARENT)).show(ui, |ui| {
             let full = ui.max_rect();
@@ -1818,23 +1810,15 @@ impl App {
                     }
                     if let Some(effect) = &self.precipitation { effect.paint(ui.painter(), full); }
                 } else if surface == "photo" {
-                    // Photo mode: a static egui_glass backdrop under the glass, legacy photo otherwise.
-                    if self.glass.is_some() {
-                        egui_glass::show_backdrop(ui, full);
-                        backdrop::vertical_gradient(ui.painter(), full, &[(0.0, alpha(Color32::BLACK, 0.15 + dim * 0.35)), (0.42, alpha(Color32::BLACK, 0.1 + dim * 0.45)), (1.0, alpha(p.bg, 0.82 + dim * 0.16))]);
-                    } else {
-                        backdrop::paint_photo(&ctx, ui.painter(), full, &p, blur, dim);
-                    }
+                    ui.painter().rect_filled(full, 0.0, p.bg);
+                    backdrop::paint_photo(&ctx, ui.painter(), full, &p, blur, dim);
                     if let Some(effect) = &self.precipitation { effect.paint(ui.painter(), full); }
-                } else if self.glass.is_some() {
-                    // Animated backgrounds go through the live backdrop so glass refracts them.
-                    if let Some(rt) = self.glass.as_ref() {
-                        let (surface, mode, energy) = (surface.clone(), mode.to_string(), energy);
-                        rt.live.run(ui, p.bg, |bg_ui| self.paint_surface(bg_ui, &p, &surface, &mode, connected, energy, dim));
-                    }
                 } else {
-                    self.paint_surface(ui, &p, &surface, &mode, connected, energy, dim);
+                    self.paint_surface(ui, &p, &surface, mode, energy, dim);
                 }
+                if veil > 0.0 { ui.painter().rect_filled(full, 0.0, alpha(Color32::BLACK, 0.25 * veil)); }
+                page = ui.layer_id();
+                if let Some(rt) = &self.glass { rt.capture(ui, glass::Source::Wallpaper, &[page], full, false, p.bg); }
             }
             if self.in_settings { self.settings(ui); }
             else { match self.tab { Tab::Home => self.home(ui), Tab::Servers => self.servers(ui), Tab::Stats => self.stats(ui) } }
@@ -1842,13 +1826,19 @@ impl App {
 
         // A soft fade under the floating bar keeps scrolled content from colliding with it.
         let screen = ctx.content_rect();
-        backdrop::vertical_gradient(&ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("nav-fade"))), Rect::from_min_max(pos2(screen.left(), screen.bottom() - 150.0), screen.max), &[(0.0, Color32::TRANSPARENT), (1.0, Color32::from_black_alpha(140))]);
+        backdrop::vertical_gradient(&ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("nav-fade"))), Rect::from_min_max(pos2(screen.left(), screen.bottom() - 150.0), screen.max), &[(0.0, Color32::TRANSPARENT), (1.0, alpha(p.bg, 0.8))]);
         let nav_w = (screen.width() - 36.0).min(560.0);
         egui::Area::new(egui::Id::new("nav")).fixed_pos(pos2(screen.center().x - nav_w / 2.0, screen.bottom() - 66.0 - 18.0)).order(egui::Order::Foreground).show(&ctx, |ui| {
             ui.set_width(nav_w);
             let tab = match self.tab { Tab::Home => 0, Tab::Servers => 1, Tab::Stats => 2 };
             let items = [(Ic::Home, crate::tr!("Главная", "Home")), (Ic::Globe, crate::tr!("Серверы", "Servers")), (Ic::Bars, crate::tr!("Статистика", "Statistics"))];
-            match w::floating_nav(ui, &p, &items, tab, self.in_settings) {
+            if let Some(rt) = &self.glass {
+                // Dialogs need the whole page behind them, the bar only what is near it.
+                let dialog = self.modal.is_some();
+                let region = if dialog || self.shared.lock().unwrap().toast.is_some() || self.shared.lock().unwrap().busy.is_some() { screen } else { Rect::from_min_max(pos2(screen.left(), screen.bottom() - 130.0), screen.max) };
+                rt.capture(ui, glass::Source::Page, &[page], region, region == screen, p.bg);
+            }
+            match w::floating_nav(ui, &p, self.glass.as_ref(), page, &items, tab, self.in_settings) {
                 Some(usize::MAX) => { if self.in_settings { self.pages.clear(); } else { self.in_settings = true; self.pages.clear(); } }
                 Some(i) => { self.in_settings = false; self.pages.clear(); self.tab = [Tab::Home, Tab::Servers, Tab::Stats][i]; }
                 None => {}
@@ -1870,8 +1860,8 @@ impl App {
     }
 
     /// Paint the selected background (and precipitation) for the current mode. Pure: every
-    /// simulation was advanced before the frame, so the live-backdrop closure may run it twice.
-    fn paint_surface(&self, ui: &mut egui::Ui, p: &Palette, surface: &str, mode: &str, connected: bool, energy: f32, dim: f32) {
+    /// simulation was advanced before the frame.
+    fn paint_surface(&self, ui: &mut egui::Ui, p: &Palette, surface: &str, mode: &str, energy: f32, dim: f32) {
         let full = ui.max_rect();
         let painter = ui.painter();
         if surface == "black" {
@@ -1885,7 +1875,6 @@ impl App {
             backdrop::paint(painter.ctx(), painter, full, p, None, dim, energy);
         }
         if let Some(effect) = &self.precipitation { effect.paint(painter, full); }
-        let _ = connected;
     }
 
     /// Test hook: open a tab or a settings page.

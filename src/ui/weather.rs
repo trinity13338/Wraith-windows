@@ -50,7 +50,7 @@ impl Precipitation {
 
     pub fn kind(&self) -> Weather { self.kind }
 
-    /// Advance the simulation once per frame, outside the live-backdrop closure.
+    /// Advance the simulation once per frame.
     pub fn advance(&mut self, now: f64) {
         self.elapsed += (now - self.last_time).clamp(0.0, 0.1) as f32;
         self.last_time = now;

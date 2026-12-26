@@ -62,7 +62,7 @@ impl Default for MatrixField {
 }
 
 impl MatrixField {
-    /// Advance the simulation. Called once per frame, outside the live-backdrop closure.
+    /// Advance the simulation. Called once per frame.
     pub fn step(&mut self, connected: bool, dt: f32) {
         if connected && !self.was_connected {
             // A new connection starts from an empty screen: all heads are just above the top.

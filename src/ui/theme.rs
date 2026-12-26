@@ -3,11 +3,11 @@
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
-    pub bg: Color32, pub glass: Color32, pub glass_high: Color32, pub stroke: Color32,
+    pub bg: Color32, pub glass: Color32, pub glass_high: Color32, pub glass_tint: Color32, pub stroke: Color32,
     pub text: Color32, pub muted: Color32, pub faint: Color32,
     pub accent: Color32, pub on_accent: Color32, pub accent_soft: Color32,
     pub good: Color32, pub warn: Color32, pub bad: Color32,
@@ -53,8 +53,8 @@ pub fn palette(accent: Color32, amoled: bool) -> Palette {
     let on = if luminance(a) > 0.45 { lerp(a, Color32::BLACK, 0.82) } else { Color32::WHITE };
     Palette {
         bg: if amoled { Color32::BLACK } else { c(0x0B0A10) },
-        glass: argb(0xA6141219), glass_high: argb(0xCC1E1B26), stroke: argb(0x1AFFFFFF),
-        text: c(0xF5F2FA), muted: c(0xAAA5B8), faint: c(0x6E6A7A),
+        glass: argb(0xA6141219), glass_high: argb(0xCC1E1B26), glass_tint: c(0x6A6680), stroke: argb(0x1AFFFFFF),
+        text: c(0xF5F2FA), muted: c(0xC0BBCD), faint: c(0xA6A1B4),
         accent: a, on_accent: on, accent_soft: alpha(a, 0.18),
         good: c(0x7BE0A6), warn: c(0xFFCF7A), bad: c(0xFF8F8F),
         surface: c(0x16141C), surface_high: c(0x1E1B26), surface_highest: c(0x26222F), outline: c(0x4A4655),
@@ -114,10 +114,7 @@ pub fn medium() -> FontFamily { FontFamily::Name("semibold".into()) }
 pub fn icons() -> FontFamily { FontFamily::Name("icons".into()) }
 
 static CJK: AtomicBool = AtomicBool::new(false);
-static FONTS: Mutex<Option<FontDefinitions>> = Mutex::new(None);
 
-/// The last installed font definitions, for the live-backdrop twin (it must lay text out the same way).
-pub fn fonts() -> Option<FontDefinitions> { FONTS.lock().unwrap().clone() }
 /// Whether a Japanese-capable font was found (the Matrix background uses katakana when it is).
 pub fn has_cjk() -> bool { CJK.load(Ordering::Relaxed) }
 
@@ -134,7 +131,6 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mono = load("mono", &["CascadiaMono.ttf", "consola.ttf"]);
     let sym = load("symbols", &["seguisym.ttf"]);
     // Half-width katakana for the Matrix background (and Japanese names): Windows' Japanese fonts.
-    // The live backdrop shares these definitions, so its twin lays the glyphs out identically.
     let cjk = ["msgothic.ttc", "YuGothM.ttc", "meiryo.ttc", "msmincho.ttc"].into_iter().find_map(|f| std::fs::read(dir.join(f)).ok());
     if let Some(bytes) = cjk {
         fonts.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(bytes)));
@@ -151,7 +147,6 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(icons(), icon);
     if mono { fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into()); }
     if fonts.font_data.contains_key("cjk") { fonts.families.entry(FontFamily::Monospace).or_default().push("cjk".into()); }
-    *FONTS.lock().unwrap() = Some(fonts.clone());
     ctx.set_fonts(fonts);
 }
 

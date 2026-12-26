@@ -93,15 +93,6 @@ fn blur(img: &ColorImage, radius: usize) -> ColorImage {
     ColorImage { size: [w, h], pixels, source_size: egui::vec2(w as f32, h as f32) }
 }
 
-/// The decoded, blurred photo as a plain image, for the static Liquid Glass backdrop.
-/// Returns (image, photo stamp, blur key) so the caller can re-upload only when something changed.
-pub fn photo_image(blur_amount: f32) -> Option<(ColorImage, u64, i32)> {
-    let (image, stamp) = { let g = PHOTO.lock().unwrap(); let p = g.as_ref()?; (p.image.clone(), p.stamp) };
-    let key = (blur_amount * 20.0).round() as i32;
-    let radius = (blur_amount * image.size[0].max(image.size[1]) as f32 / 1920.0 * 40.0).round() as usize;
-    Some((blur(&image, radius), stamp, key))
-}
-
 /// The photo texture for this window at this blur, rebuilt when either changes.
 fn texture(ctx: &Context, blur_amount: f32) -> Option<TextureHandle> {
     let (image, stamp) = { let g = PHOTO.lock().unwrap(); let p = g.as_ref()?; (p.image.clone(), p.stamp) };

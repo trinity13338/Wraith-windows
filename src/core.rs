@@ -57,15 +57,19 @@ pub fn connect(profile: Profile) { RETRIES.store(0, std::sync::atomic::Ordering:
 fn start_connect(profile: Profile) {
     *LAST.lock().unwrap() = Some(profile.clone());
     LAST_LINE.lock().unwrap().clear();
+    // The window answers the click at once; stopping the old core and starting the new one follow.
+    // The settings are read later: the caller may hold them.
+    {
+        let mut s = STATUS.lock().unwrap();
+        *s = Status { state: State::Connecting, error: String::new(), profile_id: profile.id.clone(), profile_name: profile.name.clone(), engine: "Xray",tun: s.tun, since: None, rx: 0, tx: 0, rx_rate: 0, tx_rate: 0 };
+    }
+    crate::ui::repaint();
     std::thread::spawn(move || {
         let _serial = CONNECT.lock().unwrap();
         stop_running(false);
         let session = SESSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        {
-            let mut s = STATUS.lock().unwrap();
-            *s = Status { state: State::Connecting, error: String::new(), profile_id: profile.id.clone(), profile_name: profile.name.clone(), engine: "Xray",tun: crate::model::uses_tun(&crate::store::get().settings), since: None, rx: 0, tx: 0, rx_rate: 0, tx_rate: 0 };
-        }
-        crate::ui::repaint();
+        let tun = crate::model::uses_tun(&crate::store::get().settings);
+        STATUS.lock().unwrap().tun = tun;
         match start(&profile, session) {
             Ok(()) => {
                 {
@@ -107,8 +111,6 @@ fn start(profile: &Profile, session: u64) -> Result<(), String> {
     // The config goes through stdin: no file another program could swap while the core starts
     // (Wraith runs as administrator).
     let bytes = serde_json::to_vec(&config).unwrap();
-    let check = util::run_hidden_stdin(&exe, &["run", "-test", "-c", "stdin:"], &bytes, 20);
-    if let Err(out) = check { return Err(crate::trf!("{} отклонил конфигурацию: {}", "{} rejected the configuration: {}", "Xray", util::tail(&out, 600))); }
     crate::log::add(crate::trf!("Wraith: запуск {} · {} · «{}»", "Wraith: starting {} · {} · «{}»", "Xray", if tun && system_proxy { crate::tr!("TUN + прокси", "TUN + proxy") } else if tun { "TUN" } else { crate::tr!("системный прокси", "system proxy") }, profile.name));
     let mut cmd = util::hidden(&exe);
     cmd.args(["run", "-c", "stdin:"]);
@@ -123,10 +125,14 @@ fn start(profile: &Profile, session: u64) -> Result<(), String> {
     let port = settings.i("httpProxyPort", 2082) as u16;
     let deadline = Instant::now() + Duration::from_secs(if tun { 12 } else { 6 });
     loop {
-        if let Ok(Some(_)) = child.lock().unwrap().try_wait() { return Err(crate::tr!("Ядро остановилось при запуске. Подробности — в журнале.", "The core stopped while starting. See the log.").into()); }
+        if let Ok(Some(_)) = child.lock().unwrap().try_wait() {
+            // Only now ask the core what it dislikes: a test run before every start would load it twice.
+            if let Err(out) = util::run_hidden_stdin(&exe, &["run", "-test", "-c", "stdin:"], &bytes, 20) { return Err(crate::trf!("{} отклонил конфигурацию: {}", "{} rejected the configuration: {}", "Xray", util::tail(&out, 600))); }
+            return Err(crate::tr!("Ядро остановилось при запуске. Подробности — в журнале.", "The core stopped while starting. See the log.").into());
+        }
         if util::port_open(port) { break; }
         if Instant::now() > deadline { return Err(crate::trf!("Ядро не открыло локальный порт {port}. Возможно, он занят другой программой.", "The core did not open local port {port}. Another program may be using it.")); }
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(20));
     }
     if tun {
         // The lowest metric as well, so nothing on the machine prefers the physical adapter.

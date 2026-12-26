@@ -11,6 +11,16 @@ Native Windows VPN client in Rust (egui) for VLESS / VMess / Trojan / Shadowsock
 <img src="docs/screens/settings.png" width="240">
 </p>
 
+## Wraith 0.15.3 — чистое стекло и призма / clear glass and a prism
+
+The glass of Wraith for Android 0.15 comes to Windows:
+
+- **Clear glass on every surface.** Server rows, cards, buttons and the navigation are transparent. The picture behind them stays sharp and bends at the rim by Snell's law. Dialogs and messages keep a light frost, because they lie on other text.
+- **A prism at the rim.** Matrix glyphs, rain, snow and stars split into colours when they cross the edge of a glass surface. A gradient, a photo or a video is bent without a rainbow.
+- **The navigation refracts the page.** Lists show through the bar, and the moving lens bends the icons and labels below it. The lens stretches with speed up to a limit and gives way a little at the ends.
+- **Glass over a video.** Video backgrounds are refracted too.
+- **Faster connecting.** The button answers at once, and the core is started once instead of twice.
+
 ## Wraith 0.14.0 — большое обновление / big update
 
 This is a major release:
@@ -37,9 +47,9 @@ Get the latest [release](https://github.com/trinity13338/Wraith-windows/releases
 
 ## Features
 
-- **The Android app's interface (0.14).**
+- **The Android app's interface (0.15).**
   - In **Settings → Background, colours and greeting**, choose a live gradient, Space, Matrix, a photo or a video. The stars in Space drift slowly on black and accelerate in a new direction on each connection. Matrix draws falling glyphs in the accent colour on black and stays empty until a connection starts the stream.
-  - **Liquid Glass** surfaces sample the live background through the GPU; pressable controls clear their tint, brighten their rim and swell while held. The bottom navigation follows the GlassLens interaction model from `bilalgursen/liquid-glass`.
+  - **Liquid Glass** on every surface, drawn on the GPU: clear, bent at the rim, with a prism over moving backgrounds. The bottom navigation follows the GlassLens interaction model from `bilalgursen/liquid-glass`. See [Liquid Glass](docs/liquid-glass.md).
   - For video backgrounds, install FFmpeg so `ffmpeg.exe` is on PATH or place it next to Wraith. Choose an MP4, M4V, MOV, WebM, MKV or AVI file. Wraith saves a local copy and loops it silently at 24 fps. Adjust the dimming in the same menu. Switching backgrounds keeps your saved photo and clip.
   - Accent colours: presets, the colour of your photo, or the Windows accent colour.
   - A greeting, live stats in a fixed grid (time, exit IP, delay through the tunnel, speed), a connect button with packets running through it at the speed of the traffic, and a floating tab bar: Home, Servers, Statistics, Settings.

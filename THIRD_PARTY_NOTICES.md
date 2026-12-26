@@ -14,7 +14,7 @@ Server flags come from flag-icons v7.6.0 by Panayiotis Lipiridis, MIT License ([
 
 ## Liquid Glass
 
-The desktop 0.14.0 glass uses **egui_glass** by heonny (MIT) and follows the **GlassLens** interaction model by Bilal Abdullah Gürşen (MIT).
+The glass uses a changed copy of **egui_glass** by heonny (MIT, `vendor/egui_glass`) and follows the **GlassLens** interaction model by Bilal Abdullah Gürşen (MIT). Its shader uses the Snell and Fresnel lens equations of [sohumsuthar/liquid-glass](https://github.com/sohumsuthar/liquid-glass) (MIT License, Copyright (c) 2026 Sohum Suthar) and the seven-colour dispersion weights of [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache License 2.0, Copyright 2025 Kyant), changed. Their licence texts are in `vendor/egui_glass/licenses`.
 
 ### egui_glass — MIT License
 

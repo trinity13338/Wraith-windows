@@ -702,9 +702,7 @@ dependencies = [
 
 [[package]]
 name = "egui_glass"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8180a693248a6c726c0f12f7a948056d94a656a38a6d752917e4e02f4c55309c"
+version = "0.1.5+wraith.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4244,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "wraith"
-version = "0.14.0"
+version = "0.15.3"
 dependencies = [
  "base64",
  "eframe",
