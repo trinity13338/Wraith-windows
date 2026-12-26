@@ -63,6 +63,20 @@ jobs:
           Copy-Item assets\LICENSE-flag-icons.txt "out\$name\"
           Compress-Archive -Path "out\$name" -DestinationPath "out\$name.zip"
 
+      - name: The window opens
+        run: |
+          $env:WRAITH_HOME = "$PWD\window-home"
+          New-Item -ItemType Directory -Force $env:WRAITH_HOME, shots | Out-Null
+          $app = Start-Process "out\Wraith-Windows-${{ steps.v.outputs.version }}-x64\Wraith.exe" -ArgumentList "--page=settings" -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size)
+          $b.Save("$PWD\shots\window.png")
+          if ($app.HasExited) { throw "Wraith.exe exited with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
+
       - name: Installer
         run: |
           $env:WRAITH_PAYLOAD = "$PWD\out\Wraith-Windows-${{ steps.v.outputs.version }}-x64.zip"
